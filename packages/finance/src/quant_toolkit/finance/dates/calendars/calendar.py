@@ -4,6 +4,7 @@ from typing import Protocol, Sequence, runtime_checkable
 import numpy as np
 from quant_toolkit.finance.dates import Date
 from dataclasses import dataclass, field
+from quant_toolkit.finance.dates.calendars.ordinal import OrdinalCalendar
 from quant_toolkit.finance.dates.calendars.rules.rule_set import HolidayRuleSet
 
 # default horizon for calendars generated from rule sets
@@ -32,6 +33,11 @@ class Calendar(Protocol):
         """Return the numpy busdaycalendar representation of the calendar"""
         ...
 
+    @property
+    def ordinal(self) -> OrdinalCalendar:
+        """Return the ordinal tables the date utilities run on, built once per calendar"""
+        ...
+
 @dataclass
 class StaticCalendar(Calendar):
     name: str
@@ -39,6 +45,7 @@ class StaticCalendar(Calendar):
     holidays: set[Date] = field(init=True, default_factory=set)
     _holidays_arr: np.ndarray = field(init=False, repr=False)
     _np_calendar: np.busdaycalendar = field(init=False, repr=False)
+    _ordinal: OrdinalCalendar | None = field(init=False, repr=False, compare=False, default=None)
 
     @staticmethod
     def _holidays_to_arr(dt_set: set[Date]) -> np.ndarray:
@@ -107,6 +114,12 @@ class StaticCalendar(Calendar):
     def np_calendar(self) -> np.busdaycalendar:
         return self._np_calendar
 
+    @property
+    def ordinal(self) -> OrdinalCalendar:
+        if self._ordinal is None:
+            self._ordinal = OrdinalCalendar(self._np_calendar)
+        return self._ordinal
+
     def add_holidays(self, *holidays: Date):
         """Add holidays to the calendar, and update the numpy calendar accordingly"""
         self.holidays.update(holidays)
@@ -115,6 +128,7 @@ class StaticCalendar(Calendar):
             weekmask=self.week_mask,
             holidays=self._holidays_arr
         )
+        self._ordinal = None
 
     def remove_holidays(self, *holidays: Date):
         """Remove holidays from the calendar, and update the numpy calendar accordingly"""
@@ -124,6 +138,7 @@ class StaticCalendar(Calendar):
             weekmask=self.week_mask,
             holidays=self._holidays_arr
         )
+        self._ordinal = None
 
     def __add__(self, other: StaticCalendar) -> StaticCalendar:
         """Combine two calendars by unioning their holidays and taking the max of their week masks"""
