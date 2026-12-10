@@ -219,3 +219,31 @@ class TestConventionRegistry(UnitTest):
         self.assertIs(m.swap.float_leg.payment_frequency, MATCH_TENOR)
         self.assertEqual(m.swap.float_leg.coupon_type, CouponType.Floating)
         self.assertEqual(m.float_leg_payment_frequency(m.index("3M")), Frequency.Quarterly)
+
+
+class TestBundledFixingConventions(UnitTest):
+    """Each bundled USD family fixes on its own calendar, and every projection basis is Act/360."""
+
+    def test_fixing_calendars_and_day_counts(self):
+        from quant_toolkit.finance.conventions import default_registry
+        from quant_toolkit.finance.dates import Calendars, DayCountMethod
+
+        expected = {
+            "USD.SOFR": "us_sifma",
+            "USD.CME-TERM-SOFR": "us_sifma",
+            "USD.FEDFUND": "us_fed",
+        }
+        for key, calendar in expected.items():
+            with self.subTest(family=key):
+                family = default_registry.family(key)
+                self.assertEqual(family.fixing_calendar, calendar)
+                self.assertEqual(family.day_count_method, DayCountMethod.Actual360)
+                self.assertIn(calendar, Calendars._calendars)  # the name is a registered calendar
+
+    def test_swap_float_leg_reads_the_family_fixing_calendar(self):
+        from quant_toolkit.finance.dates import Date
+        from quant_toolkit.finance.instruments.resolution import Swap
+
+        swap = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=Date(2026, 6, 1))
+        floating = next(leg for leg in swap if leg.is_floating)
+        self.assertEqual(floating.rate_calendar, "us_sifma")

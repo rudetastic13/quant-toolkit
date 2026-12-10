@@ -184,9 +184,17 @@ class TestLookbackStyleReachesTheGrid(UnitTest):
         self.assertEqual(ps.obs_fixing_starts[0], EFFECTIVE.to_numpy())
         self.assertEqual(ps.obs_fixing_ends[0], Date(2026, 2, 15).to_numpy())
 
-    def test_isda_lookback_reads_an_overnight_at_each_sub_period_start(self):
+    def test_isda_lookback_on_a_term_grid_reads_the_whole_sub_period(self):
         ps = self._inputs("Lookback")
-        self.assertEqual(ps.obs_fixing_ends[0], Date(2026, 1, 16).to_numpy())
+        self.assertEqual(ps.obs_fixing_starts[0], EFFECTIVE.to_numpy())
+        # the month's rate, not an overnight; the Sunday boundary (Feb 15) reads Friday's fixing, as ISDA Lookback rolls it
+        self.assertEqual(ps.obs_fixing_ends[0], Date(2026, 2, 13).to_numpy())
+        inside = np.diff(ps.obs_fixing_starts) > np.timedelta64(0, "D")
+        np.testing.assert_array_equal(ps.obs_fixing_ends[:-1][inside], ps.obs_fixing_starts[1:][inside])  # windows tile
+
+    def test_isda_lookback_on_a_daily_grid_still_reads_an_overnight(self):
+        ps = self._inputs("Lookback", reset=Frequency.Daily)
+        self.assertEqual((ps.obs_fixing_ends[0] - ps.obs_fixing_starts[0]).astype(int), 1)
 
 
 class TestOnePeriodLegWithDailyFixings(UnitTest):

@@ -196,3 +196,42 @@ class TestPaymentScheduleWiring(UnitTest):
         off = np.append(ps.obs_offsets, len(ps.obs_weights))
         for i in range(ps.n_periods):
             self.assertAlmostEqual(ps.obs_weights[off[i] : off[i + 1]].sum(), ps.period_fracs[i], places=12)
+
+
+class TestScheduleKeepsTheGrid(UnitTest):
+    """``PaymentSchedule`` stores the ObservationGrid; the flat ``obs_*`` names are views of it."""
+
+    def _schedule(self, reset_frequency, build_observations=True):
+        return build_payment_schedule(
+            Date(2026, 6, 1), Date(2027, 6, 1), Frequency.Quarterly, ACT360, BDC.NoAdjustment, CAL,
+            reset_frequency=reset_frequency, build_observations=build_observations,
+        )
+
+    def test_no_grid_without_observations(self):
+        ps = self._schedule(Frequency.Quarterly, build_observations=False)
+        self.assertIsNone(ps.observations)
+        self.assertFalse(ps.has_observation_grid)
+        self.assertIsNone(ps.obs_fixing_starts)
+        self.assertIsNone(ps.obs_offsets)
+
+    def test_flat_names_are_the_grids_arrays(self):
+        ps = self._schedule(Frequency.Daily)
+        self.assertTrue(ps.has_observation_grid)
+        self.assertIs(ps.obs_fixing_starts, ps.observations.fixing_starts)
+        self.assertIs(ps.obs_fixing_ends, ps.observations.fixing_ends)
+        self.assertIs(ps.obs_weights, ps.observations.weights)
+        self.assertIs(ps.obs_offsets, ps.observations.offsets)
+
+    def test_interest_windows_are_kept(self):
+        ps = self._schedule(Frequency.Daily)
+        self.assertEqual(ps.observations.interest_starts[0], ps.accrual_starts[0])
+        self.assertEqual(ps.observations.interest_ends[-1], ps.accrual_ends[-1])
+        self.assertEqual(ps.observations.n_obs, ps.obs_weights.size)
+
+    def test_one_fixing_per_period_grid_is_the_same_type(self):
+        ps = self._schedule(Frequency.Quarterly)          # aligned reset: one governing fixing per period
+        grid = ps.observations
+        self.assertEqual(grid.n_obs, ps.n_periods)
+        np.testing.assert_array_equal(grid.interest_starts, ps.accrual_starts)
+        np.testing.assert_array_equal(grid.interest_ends, ps.accrual_ends)
+        np.testing.assert_array_equal(grid.offsets, np.arange(ps.n_periods))
