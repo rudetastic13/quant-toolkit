@@ -6,23 +6,12 @@ Business-day checks, date adjustment by convention, and calendar-aware
 date arithmetic for ``np.datetime64`` scalars and ``np.ndarray`` date
 arrays, backed by vectorized NumPy operations.
 """
-from typing import overload, Literal
+from typing import overload
 import numpy as np
 from .helpers import CalendarLike, BdcLike
 from .helpers import calendar as clean_calendar, bdc as clean_bdc, imm_month_step
-from quant_toolkit.finance.dates import BDC, Term, TermType, Frequency
+from quant_toolkit.finance.dates import Term, TermType, Frequency
 from quant_toolkit.finance.dates.types import DateNpType, BoolNpType
-
-NpBDC = Literal["following", "preceding", "modifiedfollowing", "modifiedpreceding"]
-
-_NP_BDC_MAP: dict[BDC, NpBDC | None] = {
-    BDC.NoAdjustment: None,
-    BDC.Following: "following",
-    BDC.Preceding: "preceding",
-    BDC.ModifiedFollowing: "modifiedfollowing",
-    BDC.ModifiedPreceding: "modifiedpreceding",
-}
-
 
 @overload
 def is_good_bd(dt: np.datetime64, calendar: CalendarLike) -> np.bool_:
@@ -57,8 +46,7 @@ def is_good_bd(dt: DateNpType, calendar: CalendarLike) -> BoolNpType:
     >>> is_good_bd(dates, "USD")
     array([ True, False])
     """
-    np_calendar = clean_calendar(calendar).np_calendar
-    return np.is_busday(dt, busdaycal=np_calendar)
+    return clean_calendar(calendar).ordinal.is_good_bd(dt)
 
 
 @overload
@@ -97,16 +85,7 @@ def adjust_date(dt: DateNpType, bdc: BdcLike, calendar: CalendarLike) -> DateNpT
     >>> adjust_date(dates, BDC.ModifiedFollowing, "USD")
     array(['2025-08-29', '2025-08-29'], dtype='datetime64[D]')
     """
-    np_calendar: np.busdaycalendar = clean_calendar(calendar).np_calendar
-    bdc = _NP_BDC_MAP[clean_bdc(bdc)]
-    if not bdc:
-        return dt
-    return np.busday_offset(
-        dt,
-        offsets=0,
-        roll=bdc,
-        busdaycal=np_calendar,
-    )
+    return clean_calendar(calendar).ordinal.adjust_date(dt, clean_bdc(bdc))
 
 
 def add_business_days(dt: DateNpType, days: int, bdc: BdcLike, calendar: CalendarLike) -> DateNpType:
@@ -138,16 +117,7 @@ def add_business_days(dt: DateNpType, days: int, bdc: BdcLike, calendar: Calenda
     >>> add_business_days(starts, 5, "F", "USD")
     array(['2025-01-09', '2025-01-10'], dtype='datetime64[D]')
     """
-    np_calendar: np.busdaycalendar = clean_calendar(calendar).np_calendar
-    bdc = _NP_BDC_MAP[clean_bdc(bdc)]
-    if not bdc:
-        return dt + Term(days, TermType.Days)
-    return np.busday_offset(
-        dt,
-        offsets=days,
-        roll=bdc,
-        busdaycal=np_calendar,
-    )
+    return clean_calendar(calendar).ordinal.add_bdays(dt, days, clean_bdc(bdc))
 
 
 def add_term(dt: DateNpType, term: Term, bdc: BdcLike, calendar: CalendarLike):
