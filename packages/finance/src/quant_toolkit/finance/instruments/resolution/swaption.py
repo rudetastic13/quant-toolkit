@@ -68,6 +68,7 @@ class Swaption(Priceable):
         currency: str = "USD",
         funding_id: str = "STDCSA",
         vol_name: str | None = None,
+        fixing_calendar: str | None = None,
     ) -> "Swaption":
         expiry_date = as_of + Term.from_str(expiry)
         signed_notional = -abs(float(notional)) if payer else abs(float(notional))
@@ -79,6 +80,7 @@ class Swaption(Priceable):
             as_of=expiry_date,
             currency=currency,
             funding_id=funding_id,
+            fixing_calendar=fixing_calendar,
         )
         return cls(underlying=underlying, expiry=expiry_date, position=float(position), vol_name=vol_name)
 

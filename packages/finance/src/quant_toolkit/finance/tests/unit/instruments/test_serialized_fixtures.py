@@ -20,14 +20,24 @@ FIXTURES = Path(__file__).parent / "expects" / "serialized"
 AS_OF = Date(2026, 6, 1)
 
 
+# The fixtures were frozen when the SOFR family fixed on no_holidays; pin it so a later change to the family's
+# default calendar does not change the inputs the frozen documents are compared against.
+FROZEN_FIXING_CALENDAR = "no_holidays"
+
+
 def _today() -> dict[str, Serializable]:
     """The same objects the fixtures were frozen from, built with today's code."""
     return {
-        "Swap": Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
+        "Swap": Swap.fixed_float_swap(
+            notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF,
+            fixing_calendar=FROZEN_FIXING_CALENDAR,
+        ),
         "Deposit": Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
         "Fra": Fra.forward_starting(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
         "SofrFuture": SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=AS_OF),
-        "Swaption": Swaption.european(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF),
+        "Swaption": Swaption.european(
+            notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
+        ),
         "CommonInstrument": CommonInstrument(
             effective=AS_OF, maturity=Date(2031, 6, 1), currency="USD", notional=1e6, payment_frequency=Frequency.Quarterly,
             day_count_method=DayCountMethod.Actual360, business_day_convention=BDC.ModifiedFollowing, rate_index="USD.SOFR.1D",

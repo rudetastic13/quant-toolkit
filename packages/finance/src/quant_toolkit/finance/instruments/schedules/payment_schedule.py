@@ -17,7 +17,11 @@ from quant_toolkit.finance.dates import (
 )
 from quant_toolkit.finance.dates.enums import FixingType
 from quant_toolkit.finance.dates.schedules import generate_schedule
-from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle, build_observation_grid
+from quant_toolkit.finance.instruments.schedules.observation import (
+    LookbackStyle,
+    ObservationGrid,
+    build_observation_grid,
+)
 
 _dt_utils = np_date_based_utils_module()
 
@@ -63,11 +67,9 @@ class PaymentSchedule:
     reset_starts: np.ndarray | None  # datetime64[D], N — single-fixing projection window start
     reset_ends: np.ndarray | None    # datetime64[D], N — single-fixing projection window end
 
-    # Tier-2 observation grid (compounded/averaged legs). M total fixings across all periods.
-    obs_fixing_starts: np.ndarray | None = field(default=None)   # datetime64[D], M (fixing window start)
-    obs_fixing_ends: np.ndarray | None = field(default=None)     # datetime64[D], M (fixing window end)
-    obs_weights: np.ndarray | None = field(default=None)       # float64, M (accrual weights)
-    obs_offsets: np.ndarray | None = field(default=None)       # intp, N (reduceat boundaries)
+    # Tier-2 observation grid (compounded/averaged legs): M fixings across all N periods, with the interest
+    # windows alongside the fixing windows.  ``None`` when the leg has no observation grid.
+    observations: ObservationGrid | None = field(default=None)
 
     @property
     def n_periods(self) -> int:
@@ -75,7 +77,28 @@ class PaymentSchedule:
 
     @property
     def has_observation_grid(self) -> bool:
-        return self.obs_offsets is not None
+        return self.observations is not None
+
+    # Flat views of the grid for the compiler and callers that want one array: None without a grid.
+    @property
+    def obs_fixing_starts(self) -> np.ndarray | None:
+        """datetime64[D], M: where each fixing's rate window starts."""
+        return None if self.observations is None else self.observations.fixing_starts
+
+    @property
+    def obs_fixing_ends(self) -> np.ndarray | None:
+        """datetime64[D], M: where each fixing's rate window ends."""
+        return None if self.observations is None else self.observations.fixing_ends
+
+    @property
+    def obs_weights(self) -> np.ndarray | None:
+        """float64, M: accrual weight per fixing."""
+        return None if self.observations is None else self.observations.weights
+
+    @property
+    def obs_offsets(self) -> np.ndarray | None:
+        """intp, N: start index of each accrual period in the M fixings (reduceat boundaries)."""
+        return None if self.observations is None else self.observations.offsets
 
 
 def _single_fixing_windows(
@@ -229,7 +252,7 @@ def build_payment_schedule(
     pf = period_fractions(day_count_method, accrual_starts, accrual_ends)
 
     # 6. Tier-2 observation grid (compounded/averaged legs)
-    obs_fixing_starts = obs_fixing_ends = obs_weights = obs_offsets = None
+    observations: ObservationGrid | None = None
     if build_observations:
         if reset_faster and fixing_type == FixingType.Advance:
             raise NotImplementedError(
@@ -239,10 +262,14 @@ def build_payment_schedule(
         if not reset_faster:
             # Advance, aligned, or super-period: one governing fixing per period — the
             # step-4 windows.  The weight cancels in a single-fixing reduction.
-            obs_fixing_starts = reset_starts.copy()
-            obs_fixing_ends = reset_ends.copy()
-            obs_weights = pf.copy()
-            obs_offsets = np.arange(accrual_starts.shape[0], dtype=np.intp)
+            observations = ObservationGrid(
+                fixing_starts=reset_starts.copy(),
+                fixing_ends=reset_ends.copy(),
+                weights=pf.copy(),
+                offsets=np.arange(accrual_starts.shape[0], dtype=np.intp),
+                interest_starts=accrual_starts.copy(),
+                interest_ends=accrual_ends.copy(),
+            )
         else:
             # Arrears intra-period: sub-periods at reset_frequency (Daily = every business
             # day, the classic RFR grid), then lookback/lockout on those sub-periods.
@@ -260,7 +287,7 @@ def build_payment_schedule(
                 sub_boundaries = adjust_schedule_boundaries(
                     sub, bdc, reset_cal, protected=protected, adjust_endpoints=adjust_endpoints
                 )
-            grid = build_observation_grid(
+            observations = build_observation_grid(
                 accrual_starts=accrual_starts,
                 accrual_ends=accrual_ends,
                 calendar=reset_cal,
@@ -274,10 +301,6 @@ def build_payment_schedule(
                 else (LookbackStyle.ObservationShift if sub_boundaries is not None else LookbackStyle.Lookback),
                 sub_boundaries=sub_boundaries,
             )
-            obs_fixing_starts = grid.fixing_starts
-            obs_fixing_ends = grid.fixing_ends
-            obs_weights = grid.weights
-            obs_offsets = grid.offsets
 
     return PaymentSchedule(
         accrual_starts=accrual_starts,
@@ -286,8 +309,5 @@ def build_payment_schedule(
         period_fracs=pf,
         reset_starts=reset_starts,
         reset_ends=reset_ends,
-        obs_fixing_starts=obs_fixing_starts,
-        obs_fixing_ends=obs_fixing_ends,
-        obs_weights=obs_weights,
-        obs_offsets=obs_offsets,
+        observations=observations,
     )

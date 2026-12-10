@@ -129,7 +129,14 @@ def build_observation_grid(
         # Rolled Preceding even with no lookback: a period whose first day is not a business day
         # reads the preceding business day's fixing (ISDA: r + 1 business days before day 1).
         fixing_starts = add_business_days(interest_starts, -lookback, BDC.Preceding, calendar)
-        fixing_ends = add_business_days(fixing_starts, 1, BDC.Following, calendar)
+        if sub_boundaries is None:
+            # daily fixings: each reads the overnight rate, [fixing day, next business day)
+            fixing_ends = add_business_days(fixing_starts, 1, BDC.Following, calendar)
+        else:
+            # term sub-periods: the rate spans the shifted sub-period, so each window ends where the next begins
+            fixing_ends = np.empty_like(fixing_starts)
+            fixing_ends[:-1] = fixing_starts[1:]
+            fixing_ends[-1] = add_business_days(interest_ends[-1], -lookback, BDC.Preceding, calendar)
         weights = period_fractions(day_count, interest_starts, interest_ends)  # real weights
 
     # lockout: freeze the tail sub-periods' rate window at the cutoff (the ISDA Lockout Date).

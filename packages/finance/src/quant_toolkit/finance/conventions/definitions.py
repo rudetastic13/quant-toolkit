@@ -6,9 +6,9 @@ families are registered beside them by ``quant_toolkit.finance.instruments.conve
 
 Calendar note
 -------------
-Only the ``no_holidays`` calendar is registered today (see ``quant_toolkit.finance.dates.calendars``).  SOFR
-really settles on SIFMA; until a SIFMA calendar is registered we use ``no_holidays`` (weekday
-mask, no holiday set).  Swap the calendar fields once a SIFMA calendar exists.
+SOFR and CME Term SOFR fix on ``us_sifma`` (SOFR is published on US government securities business days);
+Fed Funds fixes on ``us_fed``.  The Treasury and FTP indices are SOFR-shaped placeholders and still use
+``no_holidays`` (weekday mask, no holiday set).
 """
 
 from __future__ import annotations
@@ -21,13 +21,13 @@ from quant_toolkit.finance.dates.enums import FixingType
 from quant_toolkit.finance.dates.term.term_type import TermType
 
 
-def _usd_overnight_family(name: str) -> IndexFamily:
+def _usd_overnight_family(name: str, fixing_calendar: str = "no_holidays") -> IndexFamily:
     """A USD overnight index: Act/360, published next business day, one tenor (``1D``)."""
     return IndexFamily(
         currency="USD",
         name=name,
         day_count_method=DayCountMethod.Actual360,
-        fixing_calendar="no_holidays",
+        fixing_calendar=fixing_calendar,
         publication_lag=Term(1, TermType.BusinessDays),
         tenors=(OVERNIGHT,),
     )
@@ -40,8 +40,11 @@ def _usd_overnight_family(name: str) -> IndexFamily:
 #   SOFR/GV spread in SOFR's basis; USD.UST-OTR is its discount key (yield_curve_group_plan.md §5).
 # USD.XXX-FTP.1D — funds-transfer-pricing index (placeholder name): bank debt as a credit spread
 #   over USD.UST-OTR.1D.
-for _name in ("SOFR", "FEDFUND", "UST-OTR", "XXX-FTP"):
-    default_registry.register_family(_usd_overnight_family(_name), overwrite=True)
+_FIXING_CALENDARS = {"SOFR": "us_sifma", "FEDFUND": "us_fed", "UST-OTR": "no_holidays", "XXX-FTP": "no_holidays"}
+for _name in _FIXING_CALENDARS:
+    default_registry.register_family(
+        _usd_overnight_family(_name, _FIXING_CALENDARS[_name]), overwrite=True
+    )
 
 # USD.CME-TERM-SOFR.{1M,3M,6M,12M} — a forward-looking term family, Act/360.  The rate is set at
 # the start of each period but is the term rate over it, so its projection window is the accrual
@@ -51,7 +54,7 @@ default_registry.register_family(
         currency="USD",
         name="CME-TERM-SOFR",
         day_count_method=DayCountMethod.Actual360,
-        fixing_calendar="no_holidays",
+        fixing_calendar="us_sifma",
         fixing_type=FixingType.Arrears,
         tenors=tuple(Term.from_str(t) for t in ("1M", "3M", "6M", "12M")),
     ),
