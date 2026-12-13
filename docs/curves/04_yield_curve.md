@@ -88,7 +88,7 @@ strict: the pillar must exist, which is how a `Mixed` switch node is placed safe
 ```python
 sofr_yc.node_index(np.datetime64("2028-05-31"))
 # 3
-sofr_yc.node_index(Term.from_str("2Y"))
+# sofr_yc.node_index(Term.from_str("2Y"))
 # ValueError: no curve pillar on 2028-06-01; pillars are [...]      (this curve's 2Y pillar is 730 days, not a calendar 2Y)
 ```
 
@@ -129,7 +129,7 @@ fedfund_yc.node_dates                              # the composite's union of pi
 
 `MarketContext` is a `Mapping[str, YieldCurve]` keyed by curve key and the container pricers
 read. Assigning the SOFR curve a second time under `USD.STDCSA` is how the market says "discount
-at SOFR": one mathematical object, two keys, one `YieldCurve` view per key. A bare `DiscountCurve`
+at SOFR": one mathematical object, two keys, a shared underlying curve. A bare `DiscountCurve`
 is wrapped under the key it is assigned to; a `YieldCurve` under its own key keeps its fixings.
 `market[key]` is the view and `market[key].zero_curve` the mathematical curve.
 
@@ -140,12 +140,12 @@ from quant_toolkit.finance.markets.context import MarketContext
 market = MarketContext(as_of)
 market["USD.SOFR.1D"] = seasoned                  # a YieldCurve: its ZeroCurve and its fixings
 market["USD.STDCSA"] = market["USD.SOFR.1D"]      # the same object under the discount key
-market["USD.FEDFUND.1D"] = market["USD.SOFR.1D"] - 5 * bp
+market["USD.FEDFUND.1D"] = market["USD.SOFR.1D"].zero_curve - 5 * bp
 market
 # MarketContext(as_of=2026-06-01, curves=['USD.SOFR.1D', 'USD.STDCSA', 'USD.FEDFUND.1D'], mutable)
-market["USD.FEDFUND.1D"]
+market["USD.FEDFUND.1D"].zero_curve
 # CompositeCurve(base=+1*ZeroCurve(nodes=6, ...), spread=+1*ZeroCurve(nodes=2, ...))
-{k: id(v) for k, v in market.items()}             # one object under two keys
+{k: id(v.zero_curve) for k, v in market.items()}             # one object under two keys
 market.owned("USD.SOFR.1D"), market.owned("USD.STDCSA"), market.owned("USD.FEDFUND.1D")
 # ((ZeroCurve(nodes=6, ...),), (), (ZeroCurve(nodes=2, ...),))
 ```
@@ -172,11 +172,11 @@ gen.simple_rate("USD.FEDFUND.1D", starts[1:], ends[1:])
 scenario_market = market.bump("USD.SOFR.1D", 0.0010)        # +10bp on every SOFR pillar
 RateGenerator(scenario_market).simple_rate("USD.SOFR.1D", starts[1:], ends[1:]) - gen.simple_rate("USD.SOFR.1D", starts[1:], ends[1:])
 # [0.000996]                                        # +10bp continuous ≈ +9.96bp simple Act/360
-market["USD.SOFR.1D"] is sofr
+market["USD.SOFR.1D"].zero_curve is sofr
 # True                                              # the original market is untouched
-scenario_market["USD.STDCSA"] is scenario_market["USD.SOFR.1D"]
+scenario_market["USD.STDCSA"].zero_curve is scenario_market["USD.SOFR.1D"].zero_curve
 # True
-scenario_market["USD.FEDFUND.1D"]["base"] is scenario_market["USD.SOFR.1D"]
+scenario_market["USD.FEDFUND.1D"].zero_curve["base"] is scenario_market["USD.SOFR.1D"].zero_curve
 # True                                              # Fed Funds was rebuilt on the moved SOFR atom
 RateGenerator(scenario_market).simple_rate("USD.FEDFUND.1D", starts[1:], ends[1:]) - gen.simple_rate("USD.FEDFUND.1D", starts[1:], ends[1:])
 # [0.000996]                                        # ... so it moved by the same amount; the basis did not

@@ -6,7 +6,7 @@ the design decisions, and the patterns in play.
 
 > **Backends & risk:** [engine_selection.md](engine_selection.md) — how a pricer's numeric
 > backend is determined by the product's model (and why greeks must come from that same engine).
-> [numba_engine.md](numba_engine.md) — the Numba engine implementation plan: analytic
+> [numba_engine.md](numba_engine.md) — the Numba engine implementation: analytic
 > first-order risk for linear rates and European options, and a finite-difference-of-gradient
 > approximation for second order.
 > [sofr_futures.md](sofr_futures.md) — adding SOFR futures: instrument layer, contract-month
@@ -32,7 +32,7 @@ analytics) and made every concern entangled.
 2. **Pure / impure split = a language-agnostic ABI.**
    The *pricer* is impure (resolves curves, looks up conventions, packs arrays). The
    *engine kernels* are pure: contiguous numpy arrays in, arrays out. The boundary
-   (`KernelInputs`) is just arrays + offset maps, so a numpy kernel and a future numba/rust
+   (`KernelInputs`) is just arrays + offset maps, so a numpy kernel and a Numba
    kernel are interchangeable behind one registry key.
 
 3. **Compile once, reprice many.**
@@ -44,6 +44,14 @@ analytics) and made every concern entangled.
 ---
 
 ## 2. End-to-end flow
+
+For a single instrument use `instrument(market, requests)`. For a homogeneous book,
+`compile_instruments` in [priceable.py](../packages/finance/src/quant_toolkit/finance/instruments/priceable.py)
+selects the registered pricer. Leg, futures, and swaption programs share the
+[Program protocol](../packages/finance/src/quant_toolkit/finance/pricing/pricers/protocol.py).
+Call `program.price(market, requests)` for product results and `result.get(name)` for a
+measure. `PricingProgram.reprice` below is the lower-level leg kernel call.
+
 
 From a table of trades to a price. The `Factory` is illustrative — any mapping from a raw
 record to an instrument; in practice `Swap.fixed_float_swap(...)` *is* a convention-resolving
@@ -191,8 +199,12 @@ one governing fixing per period, possibly on a different cadence than payment �
 - A **faster** reset has no single fixing — that is exactly the compounded/averaged case,
   which routes to the Tier-2 observation grid above.
 
-`coupons/calculators.py` and `coupons/rates.py` consume these columns when projecting
-single-fixing floats.
+`pricing/kernels/compiler.py` carries these windows into `KernelInputs` for projection.
+
+**Open term-index work.** Separate the index tenor and fixing lag from the reset cadence.
+For example, an annual reset on a one-month index should take a one-month fixing and
+hold it across coupons. Preserve aligned swap results and test both the projection and
+basis ladders when a term curve shares a SOFR base.
 
 ---
 
@@ -201,7 +213,7 @@ single-fixing floats.
 | Pattern | Where | Why |
 |---|---|---|
 | **Registry + Factory** | `common/registry.py`; `program_registry` keyed `Backend` (whole-portfolio engines); `kernel_registry` keyed `(kernel_id, Backend)` (narrow option kernels); `ConventionRegistry` keyed `(ccy, index)` | Pluggable dispatch; add an engine (a primal-only Rust program, say) or a convention without touching call sites. |
-| **Concrete resolved instruments as the contract** | `Swap` / `Deposit` / `Fra` / `SofrFuture` + `CommonInstrument` | The pricer's input type IS the contract — mypy checks it directly, no parallel trait layer to hand-sync. Every product is signed legs (`instrument.legs`) and prices through one `LegPricer`; a deposit is one fixed leg with principal out and back, a FRA a one-period fixed vs float pair, a future's reference period a unit-notional leg. (A property-only Protocol layer was tried and deleted; the field-mixin recipe for when Bond/Loan lands is documented on `CommonInstrument`.) |
+| **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` and `CommonInstrument` | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. |
 | **Flat leg, schedule truth** | `CommonInstrument.coupon_schedule` | The leg is flat to write (`coupon_type`, `coupon_rate`, `spread`, `cap` ...) and a schedule to price: a supplied `CouponSchedule` tags the leg `coupon_type = Custom` and is used as is, otherwise the flat fields build a one-event schedule at construction. The compiler lowers only the schedule, so step-ups and fixed→float switches need no special path and the two faces cannot drift. `leg.replace(coupon_rate=...)` rebuilds a derived schedule and keeps a `Custom` one. Amortisation follows the same shape: `amortization` names a generator (`Bullet`, `StraightLine`, `LevelPay`) driven by the window fields, or a supplied `notional_schedule` tags the leg `Custom`; `notional_profile(leg, schedule)` is the one per-period array the compiler reads. |
 | **Functor instruments (`Priceable`)** | `instruments/priceable.py`; `swap(market, requests=None)`, `deposit(market)`, `fra(market)`, `future(market)`, `swaption(market)` | An instrument is a standalone calculator routed through the same compile→reprice machinery — compiled once on first call, cached, then repriced per market. Each instrument class resolves its pricer through `pricer_registry` (`compile_instruments`); requests are lenient, so a measure a product does not answer reads `None`. |
 | **Lowering (source → IR → kernel)** | `compile_portfolio` lowers `CouponSchedule` → columns | One authored source of truth (the schedule); the columnar form is *derived*, never hand-authored — so no `RateSpec`-vs-event duplication. Bullet principal (`PrincipalExchange`) lowers to fixed flows with `rate = period_frac = 1`, so no kernel knows about it. |
@@ -219,11 +231,11 @@ single-fixing floats.
 
 - **The instrument owns no curve.** This single decision is what enables compile-once and
   kills the per-scenario rebuild. Market data flows in at `reprice`, not construction.
-- **Pricing concepts stay simple.** `PricingResult` is PV + leg PVs + cashflows. No
-  `accrued`/`KRD`/`NII` methods bolted on. Sensitivities are a separate layer over
-  `PricingProgram`.
-- **`PricingProgram`, not `Portfolio`.** It has no positions or P&L; it is a compiled,
-  repriceable artifact. A real book/portfolio abstraction would sit on top.
+- **Request only the measures you need.** `PricingResult` exposes instrument PVs, leg PVs,
+  optional cashflows and requested extras. Use `CashflowReport.is_principal` to separate
+  principal exchanges from coupon flows. `result.get("dv01")` reads a requested DV01.
+- **Compiled programs** operate on positions in input order. Book identity, netting and
+  portfolio aggregation belong to the client.
 - **Enums over strings.** `BDC`, `DayCountMethod`, `Frequency`, `Roll`, `CouponType`
   (with `.is_floating` / `.needs_observation_grid`) — typos are import-time, not runtime.
 - **Piecewise coupons are first-class.** Fixed → float → fixed, arbitrary step-ups: pass a
@@ -303,15 +315,15 @@ single-fixing floats.
 
 `quant_toolkit.finance.pricing.calibration` builds market curves from quotes. It wires three things — a
 list of **calibration instruments**, a **solver**, and a **target curve definition** — into
-one residual closure and hands it to the solver. Output is a mathematical `ZeroCurve`.
-The caller explicitly composes it with index conventions to form a `YieldCurve`, then binds
-that object into a `MarketContext`; the input market is never mutated.
+one residual closure and hands it to the solver. The returned `CalibrationResult` contains
+the solved `zero_curve` and a frozen `market` with the curve registered under its target
+and discount keys. The caller's market stays unchanged.
 
 - **Instruments are single-quote pricers.** A `CalibrationInstrument` exposes one `quote`
   and `implied(market)` — the model value of *that same measure*. The **residual measure
   lives on the instrument**, not the calibrator: `SwapHelper` → par rate, `DepositHelper` /
-  `FraHelper` → simple money-market rate, and a future bond helper → yield, all slotting into
-  the same calibrator unchanged. Deposits/FRAs use `RateGenerator.simple_rate`;
+  `FraHelper` → simple money-market rate, `FuturesHelper` → convexity-adjusted rate,
+  `SpreadHelper` → par-rate difference. Deposits/FRAs use `RateGenerator.simple_rate`;
   swaps compile once and reprice, reading par off the leg PVs by **iterating** the
   instrument's legs (fixed vs floating), never by positional index.
 - **Residuals are quote-space, not PV.** `PV = 0` is the underlying concept (a par swap is
@@ -324,7 +336,7 @@ that object into a `MarketContext`; the input market is never mutated.
 - **Two solvers behind one `Solver` protocol.** `GlobalSolver` solves all nodes at once
   (scipy `least_squares`, finite-difference Jacobian = bump-and-reprice) and works for any
   interpolation. `Bootstrapper` solves pillar-by-pillar (`brentq`) and is valid only for
-  *local* interpolators (`LogLinearDF` / `RateLinear`); the calibrator rejects a global
+  *local* interpolators (`Linear` or `Flat` in either space); the calibrator rejects a global
   interpolator up front. Parameterisation is continuously-compounded zero rates at the
   pillars (`DF = exp(-x·t)`), with the origin node pinned at `DF = 1`.
 - **Proj/disc split via `funding_id`.** A trade carries a **rate index** (projection curve,
@@ -334,9 +346,7 @@ that object into a `MarketContext`; the input market is never mutated.
   `USD.STDCSA` as well, one object under two keys, and the engines give it one parameter
   block. A basis curve (Fed Funds projected, SOFR discounted) is then just different keys
   rather than a structural change.
-- **Bond / treasury-yield seam.** Quoting on yield (or price) is a new `QuoteKind` plus a
-  helper whose `implied` returns that measure — no calibrator change, because the measure is
-  the instrument's responsibility.
+- **Bond / treasury-yield seam.** `QuoteKind.Yield` is reserved for a future bond helper.
 
 ---
 
@@ -393,13 +403,14 @@ A leg has two faces. The flat coupon fields above are the simple one; the genera
 schedule when none is given):
 
 ```python
+from quant_toolkit.finance.dates import Frequency
 from quant_toolkit.finance.instruments.schedules import CouponSchedule, FixedCouponEvent, CompoundedCouponEvent
 
 step_up = recv.replace(coupon_schedule=CouponSchedule(events=[
     FixedCouponEvent(start_date=recv.effective, coupon_rate=0.03),
     CompoundedCouponEvent(start_date=Date(2029, 6, 3), rate_index="USD.SOFR.1D", spread=0.001),
 ]), rate_index="USD.SOFR.1D", reset_frequency=Frequency.Daily, rate_calendar=pay.rate_calendar)
-Swap(receive_leg=step_up, pay_leg=pay, key="USD.SOFR.1D")   # fixed 3% then SOFR+10bp
+Swap(receive_leg=step_up, pay_leg=pay, currency="USD", index_name="USD.SOFR.1D")   # fixed 3% then SOFR+10bp
 
 step_up.coupon_type                # CouponType.Custom — the flat type says a schedule was supplied
 recv.replace(coupon_rate=1.0)      # a derived schedule follows the flat field (unit annuity)
@@ -443,25 +454,13 @@ result.solver_result.converged          # True
 abs(result.residuals).max()             # ~1.9e-15  (every quote repriced)
 ```
 
-Swap `GlobalSolver()` for `Bootstrapper()` to bootstrap pillar-by-pillar (log-linear only);
+Swap `GlobalSolver()` for `Bootstrapper()` to bootstrap pillar-by-pillar with this local scheme;
 both agree to ~1e-9.
 
-A key already in the market is calibrated **in place**: the calibrator solves the one atom the
-key owns and holds everything else. That is the sequential basis bootstrap. Register the 1M
-Term SOFR curve as SOFR plus a spread on the 1M instruments' pillars, then calibrate the 1M key;
-only the spread moves, and the result's market still has the 1M curve built on the SOFR object:
-
-```python
-basis = MarketContext(as_of, result.market)                                   # a mutable copy of the OIS market
-term_1m = CurveDefinition("USD.CME-TERM-SOFR.1M")
-basis["USD.CME-TERM-SOFR.1M"] = basis["USD.SOFR.1D"] + term_1m.flat_on_pillars(basis, helpers_1m)
-result_1m = CurveCalibrator(helpers_1m, GlobalSolver(), term_1m).calibrate(basis, jacobian=True)
-result_1m.zero_curve.params         # the 1M spread at each pillar (zero-rate units)
-result_1m.jacobian                  # ∂implied/∂spread: (n_helpers, n_helpers), the owned columns only
-result_1m.market["USD.CME-TERM-SOFR.1M"]["base"] is result_1m.market["USD.SOFR.1D"]   # True
-```
-
-Repeat with the 6M key built on the 1M curve for the 6M/1M basis.
+For a registered target, the calibrator moves the atom owned by that key and holds
+the other components fixed. This lets a term curve share a SOFR base while fitting
+its own spread. The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_ftp_chain.py)
+shows a sequential solve with shared curves.
 
 ### 9.3 Tying into a market
 
@@ -472,7 +471,7 @@ the market's `as_of` is the origin.
 ```python
 from quant_toolkit.finance.markets import RateGenerator
 
-market = result.market                       # USD.SOFR.1D and USD.STDCSA: one curve, two keys
+market = result.market                       # USD.SOFR.1D and USD.STDCSA: one underlying curve, two keys
 CN = "USD.SOFR.1D"
 sofr_curve = market[CN]
 
@@ -538,7 +537,7 @@ DV01 and a key-rate ladder across the curve's pillars:
 from quant_toolkit.finance.pricing.risk import Sensitivities
 
 sens = Sensitivities(program, market)
-CN = curve_name("USD", "USD.SOFR.1D")
+CN = "USD.SOFR.1D"
 
 sens.dv01(CN)                       # [-46,296.63, 20,760.53]  (recv-fixed / pay-fixed signs)
 krd = sens.key_rate_durations(CN)
@@ -591,6 +590,6 @@ risk = RiskEngine(program, market, template=template).quote_risk()
 risk.to_pandas()           # dv01 per quote with the reconciliation lines as columns
 ```
 
-See [engine_selection.md](engine_selection.md) §7.3 for a par-swap template on a futures
-strip, and [risk_and_engine_design.md](risk_and_engine_design.md) §2 for the maths and the
+See [engine_selection.md](engine_selection.md) §7.4 for a par-swap template on a swap
+book, and [risk_and_engine_design.md](risk_and_engine_design.md) §2 for the maths and the
 safety checklist `bind` enforces.

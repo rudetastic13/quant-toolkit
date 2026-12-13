@@ -23,7 +23,7 @@ for mode in (Extrapolation.Flat, Extrapolation.Linear):
 # Flat   [2. 2.]                 [0. 0.]
 # Linear [2.860119 3.720238]     [0.860119 0.860119]
 
-Line1d(nodes_x, nodes_y, Cubic())(beyond)
+# Line1d(nodes_x, nodes_y, Cubic())(beyond)
 # ValueError: 2 query point(s) beyond the last node x=6.0 (furthest: 8.0); extrapolation is not allowed.
 ```
 

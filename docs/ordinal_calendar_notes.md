@@ -40,7 +40,7 @@ Compile of a 1,000-swap book: 842 ms before, about 580 ms now. The remaining tim
 
 ## Research: day counts
 
-Scratch test only, nothing integrated (`/private/tmp/.../scratchpad/daycount_bench.py` is not kept; redo it).
+Exploratory measurements only. Recreate the benchmark before using these numbers.
 
 - **30E/360 is linear:** `days = K[end] - K[start]` with `K(o) = 360*y + 30*m + min(d, 30)`. Two gathers, one
   subtract, bit-identical to today's `period_fractions(Thirty360)`.

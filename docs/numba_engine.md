@@ -11,8 +11,7 @@ outputs the JAX backend produces — key-rate ladder, index/funding split, calib
 per-cashflow deltas, gamma — but via a **hand-written reverse adjoint** (first order) and a
 **finite-difference of that analytic gradient** (second order), rather than autodiff.
 
-The work below is decomposed into **independent features** (F1–F6). They can be built
-sequentially or in parallel; dependencies are called out per feature.
+Sections 2–5 cover the implemented kernels. Section 6 outlines possible parallelization.
 
 ---
 
@@ -128,7 +127,7 @@ the partial-DV01 transform `(∂V/∂z)·J⁻¹` is unchanged.
 ### 3.4 Implementation & validation
 
 `NumbaProgram.value_and_grad` accumulates `dPV_dz_disc[p]` and `dPV_dz_proj[p]` per flow
-(sparse scatter into ≤2 pillars), then reduces them to instrument ladders. `NumbaRisk`
+(at most two pillars per interior log-linear query, potentially more for splines), then reduces them to instrument ladders. `NumbaRisk`
 exposes both roles and per-cashflow matrices. The calibration Jacobian uses this adjoint by
 default; `Backend.Jax` remains an explicit validation oracle.
 
@@ -136,7 +135,7 @@ default; `Backend.Jax` remains an explicit validation oracle.
 
 ## 4. Feature F3 — Vanilla option pricers (European optionality) **[implemented]**
 
-European swaptions, caps, floors under **Black** and **Bachelier**. *Depends on F1 for the
+European swaptions under **Black** and **Bachelier**. *Depends on F1 for the
 underlying forward/annuity; independent of F2's curve-delta details otherwise.*
 
 - **Primal**: closed-form Black/Bachelier on the par/forward rate and annuity built from the
@@ -144,7 +143,7 @@ underlying forward/annuity; independent of F2's curve-delta details otherwise.*
 - **Greeks are textbook closed forms** — delta, gamma, **vega**, **vanna** (`∂²V/∂F∂σ`),
   **volga** (`∂²V/∂σ²`) all have analytic expressions. Note vega is a *first-order* derivative
   (w.r.t. `σ`) — mechanically "delta against the vol axis."
-- **Bucketed vega across the vol surface** `(expiry × tenor × strike)`: chain the analytic
+- **Bucketed vega across the vol surface** `(expiry × tenor)`: chain the analytic
   `∂V/∂σ` through the surface interpolation — the same local-interpolation sparsity trick as the
   curve delta in §3.1, one more axis.
 - **Curve chain**: the forward and annuity depend on the curve, so swaption *delta* chains
@@ -218,32 +217,6 @@ licenses shipping approximate second-order risk.
 
 ## 7. Cross-engine validation harness
 
-A shared property under [engine_selection.md §5](engine_selection.md#5-validation--pinned-in-production-multi-engine-for-cross-check): every Numba risk output (F2 ladders, F3 greeks, F4 gamma,
-calibration Jacobian) is asserted against the `Jax` AD oracle (and bump-and-reprice) in CI to
-tolerance. This is what licenses the analytic/approximate risk for production use.
-
----
-
-## 8. Sequencing
-
-```mermaid
-flowchart LR
-    F1["F1 forward primal<br/>(prototype done)"]
-    F2["F2 analytic 1st-order<br/>(ladder, split, Jacobian)"]
-    F3["F3 European options<br/>(Black/Bachelier greeks)"]
-    F4["F4 2nd-order via FD<br/>of analytic gradient"]
-    F5["F5 parallelization"]
-    H["validation harness (§7)"]
-
-    F1 --> F2 --> F4
-    F1 --> F3 --> F4
-    F2 --> H
-    F3 --> H
-    F4 --> H
-    F4 --> F5
-```
-
-- **F1 → F2 → F4** is the linear-rates critical path (delta → gamma).
-- **F3** (options) is independent of F2's internals and can proceed in parallel once F1 lands.
-- **F5** (parallelization) is a pure performance follow-up, last.
-- **The validation harness (§7)** grows alongside F2–F4 — never after.
+Compare analytic ladders, option greeks, gamma and the calibration Jacobian against
+independent implementations. Use bump-and-reprice for numerical checks and the optional
+JAX oracle where supported. See [engine validation](engine_selection.md#5-validation--pinned-in-production-multi-engine-for-cross-check).

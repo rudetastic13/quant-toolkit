@@ -1,13 +1,11 @@
 # Portfolio & Scenarios — design
 
-> **Status: DESIGN — nothing in this document is implemented yet.** Companion to
-> [pricing_architecture.md](pricing_architecture.md) (which reserves the word "Portfolio" for
-> exactly this layer) and [engine_selection.md](engine_selection.md) (backend policy the
-> portfolio inherits, never overrides).
+> **Design proposal.** This page covers a library-level portfolio and scenario API.
+> The [pricing programs](pricing_architecture.md) already support named measures.
+> The [Excel book adapter](../apps/excel/src/quant_toolkit/xl/core/book.py) groups trades
+> for worksheet requests. The [DAG](dags/) provides dependency tracking and scenario reuse.
 
-The pricing layer stops deliberately at `PricingProgram`: a compiled, repriceable artifact
-with no positions, no P&L, no book identity. This document designs what sits on top — a
-**Portfolio** that collects heterogeneous instruments and routes them to their pricing
+The proposed layer adds a **Portfolio** that collects heterogeneous instruments and routes them to their pricing
 programs, a **Scenario** that collects declarative market shocks (curves + vol surfaces),
 the pairing of the two (`portfolio @ scenario`), and the expanded **measure** vocabulary
 (PV, accrued, clean PV, the 01s) the pairing reports.
@@ -35,7 +33,7 @@ deliberately (it is the bar this library holds itself to):
   `CURRENT_CASH`, `CURRENCY_EXPOSURE`, `VEGA_MARKET_QUOTE_BUCKETED`. Note the *calibrated*
   vs *market-quote* PV01 split — zero-rate-pillar risk vs risk mapped back to the quoted
   instruments through the calibration Jacobian. We already own both halves of that seam
-  (`RiskTemplate.quote_risk` over `PillarRisk`; the identity template is the calibration set).
+  (`BoundRiskTemplate.quote_risk` over `PillarRisk`; the identity template is the calibration set).
 - **Scenarios are declarative data, not mutated markets**
   ([ScenarioDefinition](https://strata.opengamma.io/apidocs/com/opengamma/strata/calc/marketdata/ScenarioDefinition.html)):
   a `ScenarioDefinition` is a list of `PerturbationMapping`s, each pairing a *filter* (which
@@ -150,7 +148,7 @@ ladder    = ScenarioSet.ladder("USD.SOFR.1D", steps_bp=(-50, -25, 0, +25, +50))
   Strata's `MarketDataFilter` reduced to what our namespaces need. Curve names and vol
   surface names live in different namespaces, so a filter is (kind, pattern).
 - **Perturbations** are small closed vocabulary to start: `parallel_zero(bp)` (parallel
-  shift of zero rates — what `bumped_curve` does today), `key_rate(pillar -> bp)` (what
+  shift of zero rates — what `MarketContext.bump` does today), `key_rate(pillar -> bp)` (what
   the KRD layer does today), `vol_shift(bp)` (absolute, in the surface's own `VolUnits`;
   a relative variant for lognormal surfaces). Custom perturbations are just callables
   `Curve -> Curve` / `VolSurface -> VolSurface` registered with a name — the escape hatch.

@@ -33,7 +33,14 @@ the Jacobians described in 05).
 
 ```bash
 source bin/bash/use_env.sh pricing     # PowerShell: . bin/powershell/use_env.ps1 pricing
-python -c "import numpy as np; np.set_printoptions(precision=6, suppress=True)"
+python
+```
+
+In the same Python session as the examples, set the display precision.
+
+```python
+import numpy as np
+np.set_printoptions(precision=6, suppress=True)
 ```
 
 Every snippet assumes `numpy` is imported as `np` with that print configuration.

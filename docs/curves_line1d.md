@@ -80,7 +80,7 @@ Chosen independently per side. Three modes:
 | `Linear` | continue the fitted interpolant's end slope |
 
 ```python
-line(np.array([6.5, 9.0]))
+# line(np.array([6.5, 9.0]))
 # ValueError: 2 query point(s) beyond the last node x=6.0 (furthest: 9.0); extrapolation is not allowed.
 
 ext = Line1d(x, y, Linear(), left=Extrapolation.Flat, right=Extrapolation.Linear)
@@ -214,7 +214,7 @@ pillar, computed from the interpolant's exact end derivative. `RateExtrapolator.
 raises beyond the last pillar. Queries before the origin always raise.
 
 ```python
-ZeroCurve(x, dfs, extrapolation=RateExtrapolator.NotAllowed).discount_factor(np.array([4000.0]))
+# ZeroCurve(x, dfs, extrapolation=RateExtrapolator.NotAllowed).discount_factor(np.array([4000.0]))
 # ValueError: 1 query point(s) beyond the last node x=3653.0 ...
 ```
 
@@ -289,22 +289,20 @@ YieldCurve.build(node_dates, dfs, key="USD.SOFR.1D",
 ```
 
 The first node date is the origin. The rest become the `ZeroCurve` pillars. The key is
-`USD.SOFR.1D` (`index_name="USD.SOFR.1D"` names the overnight family); a projection key's conventions
+`USD.SOFR.1D`; a projection key's conventions
 come from the `ConventionRegistry` (default registry unless `registry=` is passed), and a
 discount curve is built with `key="USD.STDCSA"` instead.
 
 From an existing `ZeroCurve`, which is what the calibrator hands back:
 
 ```python
-result = CurveCalibrator(helpers, GlobalSolver(), definition).calibrate(base_market)
-yc = YieldCurve.from_registry(result.origin, result.zero_curve, key="USD.SOFR.1D")
+yc = YieldCurve.from_registry(node_dates[0], zc, key="USD.SOFR.1D")
 ```
 
 Scenario copies keep origin, conventions and fixings:
 
 ```python
-yc.with_zero_curve(zc.with_dfs(dfs_bumped))
-yc.with_historical_fixings(history)
+bumped = yc.with_zero_curve(zc.with_dfs(dfs_bumped))
 ```
 
 ### Dates to `x`
@@ -335,7 +333,7 @@ from quant_toolkit.finance.dates import Term
 
 yc.node_index(Term.from_str("2Y"))         # -> 4
 yc.node_index(np.datetime64("2031-06-01")) # -> 6
-yc.node_index(Term.from_str("30Y"))        # ValueError: no curve pillar on 2056-06-01; pillars are [...]
+# yc.node_index(Term.from_str("30Y")) raises ValueError: no curve pillar on 2056-06-01; pillars are [...]
 ```
 
 ### Fixings
@@ -358,22 +356,20 @@ seasoned = yc.with_historical_fixings(history)
 or after it projects from the curve.
 
 ```python
-rates = RateGenerator(market)              # market holds `seasoned`, see below
+from quant_toolkit.finance.dates import Date
+from quant_toolkit.finance.markets.context import MarketContext
+
+market = MarketContext(Date(2026, 6, 1))
+market.add(seasoned, funding_names=["USD.STDCSA"])
+rates = RateGenerator(market)
 starts = np.array(["2026-05-28", "2026-05-30", "2026-06-01"], dtype="datetime64[D]")
 rates.simple_rate("USD.SOFR.1D", starts, starts + np.timedelta64(1, "D"))
-# -> [0.0428, 0.0431, 0.04192]             (27th's print, 29th's print, projected)
+# -> [0.0428, 0.0431, 0.04192]
 ```
 
 ### In the market
 
 ```python
-from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.markets.context import MarketContext
-
-market = MarketContext(Date(2026, 6, 1))
-market["USD.SOFR.1D"] = yc                 # a YieldCurve: its ZeroCurve and fixings, under its key
-market["USD.STDCSA"] = yc                  # the same curve is the discount curve
-
 market["USD.SOFR.1D"]                         # the registered YieldCurve
 market["USD.SOFR.1D"].zero_curve              # its ZeroCurve
 market.with_curve("USD.SOFR.1D", bumped)      # frozen copy, original untouched; USD.STDCSA follows
@@ -482,7 +478,7 @@ Reports land in `pytest-reports/benchmarks/*.md`; expects live next to the tests
 ## 7. Regenerating the figures
 
 ```bash
-PYTHONPATH=src python research/curve_doc_figures.py
+python research/curve_doc_figures.py
 ```
 
 Writes `docs/img/curves/*.png` and prints every value quoted in this document.

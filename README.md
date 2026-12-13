@@ -1,9 +1,12 @@
 # quant-toolkit
 
-Dabbling in interest rate analytics
+Interest-rate analytics for Python, with an optional Excel add-in.
 
 ## Documentation
 
+- [Curve reference](docs/curves/README.md) — runnable examples and the mathematics of interpolation, discounting and risk.
+- [DAG execution](docs/dags/DAG%20Implementation%20V2.md) — graph registration, caching and scenarios.
+  [Domain graph proposals](docs/dags/DAG-Financial-Math-and-Domain-Graphs.md) cover the planned finance integrations.
 - [Pricing Architecture](docs/pricing_architecture.md) — how a trade flows from a data row
   through an instrument into a compiled `PricingProgram` and is repriced against market data,
   with diagrams, design decisions, and the patterns used.
@@ -27,8 +30,8 @@ Dabbling in interest rate analytics
 # Setup
 
 Conda only supplies the Python interpreter (`conda/pricing/*.yml`); the libraries come from the `pyproject.toml` files.
-Sourcing the script creates/activates the env and editable-installs every portion plus the dev extras.
-Every script in `bin/` comes in two flavours with the same behaviour: `bin/bash/*.sh` (Linux, macOS, Git Bash)
+Sourcing the script creates/activates the env and installs common, finance and the root package in editable mode with the dev, notebook and accel extras. Install Excel separately.
+The environment and build scripts have matching versions in `bin/bash/*.sh` (Linux, macOS, Git Bash)
 and `bin/powershell/*.ps1` (Windows). conda must be hooked into the shell first (`conda init bash` / `conda init powershell`).
 
 ```bash

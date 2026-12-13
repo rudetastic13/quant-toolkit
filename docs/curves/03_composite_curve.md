@@ -45,13 +45,11 @@ fedfund
 # CompositeCurve(base=+1*ZeroCurve(nodes=6, ...), spread=+1*ZeroCurve(nodes=2, ...))
 fedfund.labels
 # ('base', 'spread')
-termsofr_3m = sofr + s3m                       # base plus a term structure of spread; left operand is the base
 basis = fedfund - sofr                         # a basis has no base: unlabelled, weights (1, -1)
 basis.weights, basis.labels, basis.zero_rate(xq)
 # ((1.0, -1.0), None, array([-0.0005, -0.0005, -0.0005]))
 half = CompositeCurve((sofr,), (0.5,))               # any other weight: the constructor
-sofr * fedfund
-# TypeError                                          # a product of curves is not affine in the parameters
+# sofr * fedfund raises TypeError because the product is nonlinear in the parameters
 ```
 
 | expression | builds |
@@ -74,8 +72,7 @@ np.allclose(defined.discount_factor(xq), moved.discount_factor(xq)), defined.n_p
 # (True, 6, 5)
 ```
 
-A scenario is `with_params` (or, once the market knows how to propagate, its `bump`); a
-definition is an operator.
+Use `with_params` for a single curve or `MarketContext.bump` to propagate a scenario through shared components.
 
 ## Leaves and replacement
 
@@ -196,11 +193,9 @@ np.allclose(jb[:, :5] + jb[:, 6:], 0.0)
 # True
 ```
 
-That duplication is correct arithmetic but it is also the one thing to be aware of when
-composites share an atom: today each *registered* curve's parameters form their own block in the
-engine, so a SOFR atom reachable through two registered curves is reported under both. Risk is
-not wrong, it is not yet consolidated; the identity-based parameter layout in
-[curves_and_market_plan.md](../curves_and_market_plan.md) (PR E) is the piece that consolidates it.
+The standalone composite concatenates component parameters. In a market, `ParamLayout`
+consolidates contributions by atom identity under the [owning key](04_yield_curve.md).
+For this basis the shared SOFR contributions cancel, leaving only spread risk.
 
 ## A turn
 
@@ -278,7 +273,7 @@ duplicate labels, and zero or non-finite weights (a zero weight would create par
 effect):
 
 ```python
-CompositeCurve((sofr, turn), weights=(1.0, 0.0))
+# CompositeCurve((sofr, turn), weights=(1.0, 0.0))
 # ValueError: weights must be finite and non-zero; got (1.0, 0.0).
 ```
 
