@@ -9,7 +9,7 @@ same compiled program — never a per-instrument or per-scenario rebuild.
 ## Run
 
 ```bash
-PYTHONPATH=src python research/swap_performance/benchmark.py
+python research/swap_performance/benchmark.py
 ```
 
 ## What it does

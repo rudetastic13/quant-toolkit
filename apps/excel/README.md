@@ -228,6 +228,17 @@ directly in Python, so the ratio is the cost of going through Excel.
   outside Excel. Typed into Excel 365 the same functions spill on their own.
 - **No tests yet** for the worksheet layer: it is still a prototype.
 
+### Open worksheet work
+
+The following items remain proposals. For registered functions and argument order, see
+the worksheet modules above.
+
+- Add worksheet tests for handle lifetimes, input shapes, errors and output column ordering.
+- Expose schedule and cashflow reports with explicit dates and units. Accrued interest
+  on compounded legs needs realised fixings.
+- Consider standalone deposit, FRA and futures instruments alongside the existing solver
+  quote functions, plus a way to inspect handles and register custom holiday calendars.
+
 ## Troubleshooting
 
 | Symptom | Fix |

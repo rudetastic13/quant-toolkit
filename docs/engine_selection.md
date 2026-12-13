@@ -1,7 +1,7 @@
 # Engine selection — the backend is determined by the product's model
 
 > Companion to [pricing_architecture.md](pricing_architecture.md) (the contract/market/engine
-> layering) and [numba_engine.md](numba_engine.md) (the Numba implementation plan).
+> layering) and [numba_engine.md](numba_engine.md) (the Numba implementation).
 
 This document fixes one policy: **which numeric backend a pricer uses is a property of the
 product's pricing model, not a global switch or a per-call whim.** The backend is *bound* by
@@ -62,17 +62,16 @@ The engine is *determined*, not *exclusive* — see §5 on validation.
 
 ## 3. Selection table
 
-| Product / model | Default engine | Risk method | Why |
+| Product / model | Recommended engine | Risk method | Why |
 |---|---|---|---|
 | **Linear rates** — swap, FRA, deposit, basis (one-shot price) | `Numpy` | analytic first-order + FD-of-gradient gamma | zero compile; fastest on a single trade |
 | **Linear rates** — book / repeated risk | `Numba` | analytic first-order (bucketed delta, index/funding split, calibration Jacobian) + FD-of-gradient gamma | dtype-not-shape compile (one compile, any book), fastest reprice |
-| **European optionality** — swaption, cap, floor | `Numba` | closed-form Black/Bachelier greeks (delta/gamma/vega/vanna/volga); bucketed vega via vol-surface chain | analytic greeks are textbook and stable |
-| **Bermudan / path-dependent** | numerical engine + `Jax` (or model AAD) | autodiff through the lattice/PDE/MC | no closed form; hand-differentiating a numerical engine is the wrong trade |
+| **European swaptions** | `Numba` | closed-form Black/Bachelier greeks (delta/gamma/vega/vanna/volga); bucketed vega via vol-surface chain | analytic greeks are textbook and stable |
+| **Bermudan / path-dependent** (proposed) | numerical engine + `Jax` (or model AAD) | autodiff through the lattice/PDE/MC | no closed form; hand-differentiating a numerical engine is the wrong trade |
 | **Validation oracle** (all of the above) | `Jax` | `grad` / `jacobian` / `hessian` | exact AD to cross-check analytic + FD risk in CI |
 
-`Numpy` and `Numba` produce the *same* analytic risk; the split is purely one-shot vs
-repeated-book performance. `Jax` is the production engine only for the numerical-model row;
-elsewhere it is the validation oracle (§5).
+The numerical-model row is a design proposal. The current JAX implementation
+serves as a validation oracle for supported models and curve schemes.
 
 **Shipped defaults vs this table.** Every pricer ships `default_backend = Numpy` — the
 always-available reference: numba is an optional dependency. `NumbaProgram` takes any curve
@@ -142,8 +141,8 @@ implementation you can't check. The seam stays multi-engine for *validation*:
 
 - The way you **trust** the Numba analytic first-order and FD-gamma is to run the same product
   through the `Jax` Hessian (and bump-and-reprice) in CI and assert agreement to tolerance.
-- `CalibrationResult.jacobian` (the exact JAX `∂implied/∂z`) is the oracle for the analytic
-  calibration Jacobian.
+- With `jacobian=True`, calibration uses Numba by default. For a log-linear discount
+  curve, `jacobian_backend=Backend.Jax` provides an independent validation path.
 
 So: **one engine bound per product in production; all engines reachable behind the seam for
 cross-checking.** The engine is determined, not exclusive.
@@ -244,7 +243,7 @@ r.greeks.gamma   # [ 7.117e9,  5.789e9 ]
 
 `RiskEngine(program, market)` resolves the risk *method* from what the program and market
 support — `adjoint` (numba installed; any curve scheme) or `bump` (universal fallback) — and
-serves the same requests either way. Pinning `method="bump"` is the §5 cross-check.
+supports DV01 and ladders either way. The Hessian requires adjoint mode. Pinning `method="bump"` is the §5 cross-check.
 
 ```python
 from quant_toolkit.finance.pricing.risk import RiskEngine
@@ -273,27 +272,26 @@ srisk.ladder("USD.SOFR.1D").ladder   # [[-3,564.82,  3,174.07, 16,360.27, 0.00],
 srisk.dv01("USD.SOFR.1D")            # [15,969.52, -5,146.63]; bump agrees to ~1e-5 relative
 
 # A RateLinear / LogCubicDF / RateCubic curve takes the same adjoint path (the curve hands the
-# kernel its exact affine map); futures are rejected with a pointer to FuturesProgram.risk
-# (their measure is not PV).
+# kernel its exact affine map). Futures expose margined P&L through result.value.
 ```
 
 The wiring demonstrates every §4 rule: the pricer bound the pricing backend (`compile`),
 the risk layer derived its method from the program + market rather than choosing ad hoc,
 and both methods reconcile because they differentiate the same model.
 
-### 7.3 Risk on a template — one base curve, a trader's view of it
+### 7.4 Risk on a template
 
 ```python
 from quant_toolkit.finance.pricing.calibration import swap_helper
 from quant_toolkit.finance.pricing.risk import RiskEngine, RiskTemplate
 
 template = RiskTemplate(
-    [swap_helper(rate=float("nan"), tenor=t, as_of=as_of) for t in ("1Y", "2Y", "3Y", "5Y", "7Y", "10Y")],
-    labels=("1Y", "2Y", "3Y", "5Y", "7Y", "10Y"), name="SOFR par",
+    [swap_helper(rate=float("nan"), tenor=t, as_of=as_of) for t in ("1Y", "3Y", "7Y", "10Y")],
+    labels=("1Y", "3Y", "7Y", "10Y"), name="SOFR par",
 )
 engine = RiskEngine(program, market, template=template)
 risk = engine.quote_risk(labels=("recv 5Y", "pay 10Y"))
-risk.dv01                  # (2, 6) PV change per +1bp of each par quote, other quotes held
+risk.dv01                  # (2, 4) PV change per +1bp of each par quote, other quotes held
 risk.unexplained           # (2, P) pillar risk the template cannot hedge (always reported)
 risk.template_parallel     # all quotes +1  vs  risk.pillar_parallel: all pillars +1
 engine.bound().hedge(risk) # unit-swap notionals that flatten the book on the template

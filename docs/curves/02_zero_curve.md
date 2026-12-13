@@ -96,7 +96,7 @@ sofr.instantaneous_forward(np.array([3650.0, 4000.0, 9000.0]))
 # [0.045 0.045 0.045]
 
 strict = ZeroCurve(x, dfs, extrapolation=RateExtrapolator.NotAllowed)
-strict.discount_factor(np.array([4000.0]))
+# strict.discount_factor(np.array([4000.0]))
 # ValueError: 1 query point(s) beyond the last node x=3650.0 (furthest: 4000.0); extrapolation is not allowed.
 ```
 

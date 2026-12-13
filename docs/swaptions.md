@@ -2,7 +2,7 @@
 
 A European swaption is the right to enter a fixed/float swap on the expiry date. This page
 shows how to build one, price it and read its risk. Every number below comes from running the
-snippets in order with `PYTHONPATH=src`.
+snippets in order in the [pricing environment](../README.md#setup).
 
 > **Setup:** European exercise, physical settlement. Bachelier (normal
 > vols) and Black (lognormal vols) are implemented. No smile model exists yet, so the vol does
@@ -10,7 +10,7 @@ snippets in order with `PYTHONPATH=src`.
 
 ## 1. Market
 
-A swaption needs a curve and a vol cube. A `ModelVolCube` is a surface plus the units its vols quote convention.
+A swaption needs a curve and a vol cube. A `ModelVolCube` is a surface paired with its volatility quoting units.
 
 ```python
 import numpy as np

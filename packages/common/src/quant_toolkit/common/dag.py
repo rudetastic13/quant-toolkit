@@ -42,10 +42,15 @@ class Dag[K: Hashable]:
     ('value', 'pv_gradient', 'dv01')
     >>> dag.layers()
     (('value',), ('pv_gradient', 'pv01'), ('dv01',))
+    >>> sorted(dag.dependents("pv_gradient"))
+    ['dv01', 'pv_gradient']
+    >>> sorted(dag.leaves("dv01", "pv01"))
+    ['value']
     """
 
     def __init__(self) -> None:
         self._needs: dict[K, tuple[K, ...]] = {}
+        self._consumers: dict[K, tuple[K, ...]] | None = None  # reverse edges, built on first downstream query
 
     def add(self, node: K, *needs: K, overwrite: bool = False) -> None:
         """Declare ``node`` and the nodes it needs.
@@ -69,6 +74,7 @@ class Dag[K: Hashable]:
         if node in self._needs and not overwrite:
             raise DagError(f"node {node!r} already exists, set overwrite=True to replace its needs")
         self._needs[node] = tuple(dict.fromkeys(needs))
+        self._consumers = None  # an overwrite may drop edges, so rebuild rather than patch
 
     def needs(self, node: K) -> tuple[K, ...]:
         """The nodes ``node`` directly needs, in the order declared."""
@@ -106,6 +112,49 @@ class Dag[K: Hashable]:
                     raise DagError(f"node {node!r} needs unknown node {need!r}")
                 stack.append(need)
         return frozenset(seen)
+
+    def dependents(self, *nodes: K) -> frozenset[K]:
+        """The nodes given and everything that needs them, directly or not; empty with no nodes.
+
+        This is the downstream mirror of :meth:`closure`: ``a in dag.closure(b)`` exactly when
+        ``b in dag.dependents(a)``.  It answers what to recompute when ``nodes`` change.  A cycle does not
+        stop the walk; cycles are reported by :meth:`plan`.
+
+        Raises
+        ------
+        DagError
+            If a node was never added.
+        """
+        for node in nodes:
+            if node not in self._needs:
+                raise DagError(f"unknown node {node!r}")
+        consumers = self._reverse()
+        seen: set[K] = set()
+        stack = list(nodes)
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(consumers.get(node, ()))
+        return frozenset(seen)
+
+    def leaves(self, *targets: K) -> frozenset[K]:
+        """The nodes in ``closure(*targets)`` that need nothing; every leaf of the graph with no targets.
+
+        A leaf is structural only: it may be a computation with no arguments, not necessarily an input.
+        Arguments and errors follow :meth:`closure`.
+        """
+        return frozenset(node for node in self.closure(*targets) if not self._needs[node])
+
+    def _reverse(self) -> dict[K, tuple[K, ...]]:
+        if self._consumers is None:
+            consumers: dict[K, list[K]] = {}
+            for node, needs in self._needs.items():
+                for need in needs:
+                    consumers.setdefault(need, []).append(node)
+            self._consumers = {need: tuple(nodes) for need, nodes in consumers.items()}
+        return self._consumers
 
     def plan(self, *targets: K) -> tuple[K, ...]:
         """An order for the targets and their needs in which every node comes after what it needs.

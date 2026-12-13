@@ -74,7 +74,7 @@ origin, key and fixing history.
 `market["USD.SOFR.1D"] = sofr` registers a curve (a bare `DiscountCurve` is wrapped in a
 `YieldCurve` under that key), `market[key]` is the registered `YieldCurve` and
 `market[key].zero_curve` the mathematical curve under it. A market registers every key its trades name;
-discounting at SOFR is `market["USD.STDCSA"] = sofr`, the same object under the discount key.
+discounting at SOFR is `market["USD.STDCSA"] = sofr`, a discount view over the same underlying curve.
 Scenarios are frozen copies: `with_curve(key, curve)` moves a curve wherever it appears (every
 key holding it and every composite built on it), `bump(key, amount)` shifts the parameters a key
 owns, and `leaf_owner()` / `owned(key)` report ownership by shortest path (a registered atom
@@ -101,15 +101,15 @@ and projected observations. Their index delta is naturally the remaining, or "st
 projection risk. A fully historical but unpaid coupon retains funding risk because its future
 payment is discounted, while its index risk is zero.
 
-`YieldCurveGroup` is intentionally deferred. `MarketContext` already supports multiple
-registered yield curves, which is sufficient for SOFR discounting, Fed Funds projection,
-and other current multi-curve cases. A currency-family group should be introduced only when
-it has additional behavior or invariants to own.
+Each currency has a `YieldCurveGroup`. Use `market.group("USD")` to look up projections
+and discount curves within that currency. `market.add(sofr, funding_names=["USD.STDCSA"])`
+registers projection and funding together. Ownership and scenario propagation span all groups.
+See the [USD example and proposed FX extensions](yield_curve_group_plan.md).
 
 ## Calibration and registration
 
 Calibration returns the solved curve and the market holding it; a key already in the market is
-solved in place (the atom it owns moves, everything else is held), which is how a basis curve
+solved by moving its owned atom in a new market snapshot, which is how a basis curve
 registered as `sofr + spread` is bootstrapped:
 
 ```python
@@ -139,16 +139,26 @@ result = CurveCalibrator(helpers, GlobalSolver(), definition).calibrate(
     jacobian=True,
 )
 
-market = result.market                             # USD.SOFR.1D (SOFR conventions attach) and USD.STDCSA: one object, two keys
+market = result.market                             # USD.SOFR.1D (SOFR conventions attach) and USD.STDCSA: one underlying curve, two keys
 # Optional for a seasoned book: market = market.with_fixings("USD.SOFR.1D", HistoricalFixings(fixing_dates, fixing_rates))
 ```
 
 The same boundary is used for scenarios, which are frozen copies:
 
 ```python
+new_discount_factors = result.zero_curve.dfs.copy()
+new_discount_factors[-1] *= 0.999
 scenario_market = market.with_curve("USD.SOFR.1D", result.zero_curve.with_dfs(new_discount_factors))
 bumped_market = market.bump("USD.SOFR.1D", 1e-4)   # +1bp on every SOFR pillar; USD.STDCSA follows
 ```
+
+### Adapting an external instrument
+
+Implement the [CalibrationInstrument protocol](../packages/finance/src/quant_toolkit/finance/pricing/calibration/instruments.py)
+with `quote`, `curve`, `pillar_date`, `implied(market)` and `residual(market)`. Resolve contract
+dates once. Evaluate the quote and residual against each trial market so the solver sees
+every parameter change. A custom helper also needs support in the relevant Jacobian path
+before it can participate in analytic quote risk.
 
 ## Pricing and rate generation
 
@@ -199,7 +209,7 @@ and no-recompile scenario recalculation, see
 
 `ZeroCurve` accepts any `quant_toolkit.common.math.interpolation` scheme in either space, including
 `Mixed(short, long, switch_node)` for a log-linear front end with a spline beyond a chosen
-pillar (`YieldCurve.node_index(Term("2Y"))` resolves the switch). The Numba pricing/adjoint
+pillar (`YieldCurve.node_index(Term.from_str("2Y"))` resolves the switch). The Numba pricing/adjoint
 engine takes any of them: at prepare time each curve hands over `ZeroCurve.log_df_affine` on
 the program's static queries — the exact `(offset, jacobian)` of `ln DF` in the pillar zero
 rates — and the kernel never sees the scheme. Only the JAX oracle still models log-linear DF

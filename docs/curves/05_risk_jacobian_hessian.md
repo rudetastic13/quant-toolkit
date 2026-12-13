@@ -234,7 +234,7 @@ Basis risk, index risk and funding risk come out of one adjoint sweep with no pr
 code: the composite's affine map carries the block structure, and the layout scatters each
 path's rows into the atom's one set of columns.
 
-## Where this goes next
+## Reporting quote risk
 
 - **`PillarRisk`** (`quant_toolkit.finance.pricing.risk.pillar_risk`) is the typed carrier of `G` per owning
   key, from any of the three program types.
@@ -245,4 +245,4 @@ path's rows into the atom's one set of columns.
 - **Calibrating in place** is done: `CurveCalibrator` solves the atom a registered key owns with
   the other blocks held, which is the sequential basis bootstrap (OIS, then the 1M basis, then
   6M/1M; [pricing_architecture.md](../pricing_architecture.md) §9), and its Jacobian is over the
-  owned columns, so `partial_dv01` on a basis key is quote risk to the basis instruments.
+  owned columns. Use `RiskTemplate.identity(helpers)` to report risk against the calibration quotes.
