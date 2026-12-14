@@ -132,10 +132,17 @@ class PricingProgram:
                     df = np.where(cash * ki.sign != 0.0, kr.flow_pv / (cash * ki.sign), np.nan)
             else:
                 df = kr.df
+            # Reports are editable. Only the columns borrowed from the compiled program need copies.
             cashflows = CashflowReport(
-                pay_dates=ki.pay_dates, leg=leg_of_flow, notional=ki.notional,
-                rate=kr.rate, period_frac=ki.period_frac, df=df, sign=ki.sign, flow_pv=kr.flow_pv,
-                is_principal=ki.is_principal,
+                pay_dates=ki.pay_dates.copy(),
+                leg=leg_of_flow,
+                notional=ki.notional.copy(),
+                rate=kr.rate,
+                period_frac=ki.period_frac.copy(),
+                df=df,
+                sign=ki.sign.copy(),
+                flow_pv=kr.flow_pv,
+                is_principal=ki.is_principal.copy(),
             )
         return PricingResult(
             instrument_pv=kr.instrument_pv, leg_pv=kr.leg_pv, cashflows=cashflows,
