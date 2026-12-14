@@ -1,5 +1,7 @@
 """Deposits, FRAs and futures price through the same leg lowering as swaps."""
+
 import numpy as np
+import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
@@ -8,7 +10,7 @@ from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
 from quant_toolkit.finance.pricing.pricers import FuturesPricer, LegPricer
-from quant_toolkit.finance.pricing.types import RateKind
+from quant_toolkit.finance.pricing.types import Backend, RateKind
 
 AS_OF = Date(2026, 6, 1)
 CURVE = "USD.SOFR.1D"
@@ -28,6 +30,35 @@ def _window(instrument):
         np.array([instrument.effective.to_numpy()], dtype="datetime64[D]"),
         np.array([instrument.maturity.to_numpy()], dtype="datetime64[D]"),
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("backend", [Backend.Numpy, Backend.Numba], ids=lambda backend: backend.name)
+def test_editing_cashflow_report_preserves_compiled_inputs_and_repricing(backend: Backend) -> None:
+    if backend == Backend.Numba:
+        pytest.importorskip("numba")
+
+    market = _market()
+    deposit = Deposit.spot_deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
+    program = LegPricer().compile([deposit], backend=backend)
+    columns = ("pay_dates", "notional", "period_frac", "sign", "is_principal")
+    original = {name: getattr(program.inputs, name).copy() for name in columns}
+    first = program.price(market, ["pv", "cashflows"])
+    report = first.cashflows
+    assert report is not None
+    assert report.is_principal is not None
+
+    report.pay_dates[0] += np.timedelta64(1, "D")
+    report.notional[0] = 0.0
+    report.period_frac[0] = 1.0
+    report.sign[0] *= -1
+    report.is_principal[0] = True
+
+    second = program.price(market, ["pv"])
+    assert second.cashflows is None
+    np.testing.assert_array_equal(second.instrument_pv, first.instrument_pv)
+    for name, expected in original.items():
+        np.testing.assert_array_equal(getattr(program.inputs, name), expected, err_msg=name)
 
 
 class TestDeposit(UnitTest):
