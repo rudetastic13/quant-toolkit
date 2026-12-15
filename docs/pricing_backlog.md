@@ -1,34 +1,50 @@
-# Pricing improvements, easiest to hardest
+# Pricing work plan
 
-## Completed — isolate cashflow reports
+## Next up — migrate product builders to composed legs
 
-Before the fix, editing a returned report's notional changed the next PV from
-27,963.15 to −12,529.02 on the same compiled swap and market in both NumPy and Numba.
+The [leg design decision](leg_design.md) records the reasons, ownership and migration sequence.
+The [prototype](leg_prototype.md) has runnable examples and construction timings. Current product
+builders still use `CommonInstrument`.
 
-- [x] Reproduce the issue in [the leg pricer tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_leg_pricer.py) by pricing twice with a report edit in between.
-- [x] In [PricingProgram.price](../packages/finance/src/quant_toolkit/finance/pricing/pricers/base.py#L135), give the report its own copies of the compiled columns it exposes. Keep that work inside the cashflow request.
-- [x] Verify that edits to dates, notionals, fractions, signs and principal flags leave the compiled inputs and subsequent PV unchanged on both backends.
+| Stage | Work | Completion check |
+| --- | --- | --- |
+| 1. Contracts | Unify flat and dated coupon definitions. Separate `Leg`, `Principal`, amortization and observation terms. | Both replacement APIs work for flat and dated terms. Test validation, explicit date anchors and native serialization. |
+| 2. Compilation | Compile `Leg` directly to `LegSpec`. | Compare all compiled columns, principal signs, cashflows, PV and risk for existing leg shapes. Benchmark construction through compilation against the current path. |
+| 3. Products | Switch swaps, deposits, FRAs, SOFR futures, swaptions and their consumers. | Preserve factory signatures, pass product and risk regressions, replace product fixtures and remove the adapter and `CommonInstrument`. |
 
-PV-only requests still skip report allocation. Items 2 and 3 are the next two independent fixes.
-Broader contract immutability belongs in item 12.
+### Product serialization reset
 
-## Coupon classification decision for items 2 and 3
+[Replace the old product documents](leg_design.md#product-serialization-reset) at stage 3.
+The new fixtures must round-trip and reproduce PV and risk. Keep the common serializer unchanged.
 
-Retire `CouponType.Custom` when revisiting the leg API. It only signals that the caller supplied a
-`coupon_schedule`. Accept the schedule directly and derive fixed, floating or mixed behaviour from its
-events. Check for a constant strike separately when validating vanilla swaptions. There are no deployed
-instrument documents to migrate. Review the repository's serialization fixtures when making that change.
+### Evidence and outstanding checks
 
-## Backlog
+- [x] [Prototype leg tests](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/test_leg.py)
+  cover coupon edits, date changes, switching scheduled balances to a bullet, a delayed balloon
+  and the same amortization with and without principal exchanges.
+- [x] [Payment tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_payments.py)
+  cover signed fees, funding curve choice, expired payments and equivalence to a single principal exchange.
+- [x] The adapter reproduces compiled columns and NumPy and Numba PV for fixed level-pay and compounded SOFR legs.
+- [ ] Repeat those checks without the adapter and extend parity to batch pricing, risk and serialization.
+- [ ] Verify that direct compilation preserves the [cashflow report isolation regression](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_leg_pricer.py).
 
-Items 1–23 are ordered by estimated implementation and testing effort on `9517182`. Items 1–3 address
-reproduced correctness issues and should ship first. Items 24–26 are deferred design work.
+The pricing graph pilot can proceed against the existing compiled arrays. Establish baselines
+(6), extract financial calculators (7), then implement the first combined request (14). Check that
+PV, leg PVs, annuity, PV01 and par coupon together run the kernel once and retain output order.
+
+## Merged work and pending correctness checks
+
+The common DAG, graph execution and scenario forks merged in #49. The finance graph remains
+[proposed](dags/DAG-Financial-Math-and-Domain-Graphs.md#delivery-sequence).
+
+1. **Cashflow report isolation (merged in #50).** Editing a returned report leaves compiled arrays and subsequent valuations unchanged. PV-only requests skip report allocation.
+2. **Coupon validation (prototype only).** Keep event, bound and projection checks when moving to composed coupons. Retire `CouponType.Custom` with the flat leg API.
+3. **Vanilla swaption strike handling (pending).** Require one constant fixed strike opposite an entirely floating leg. Replace the full fixed schedule for unit-coupon valuation. Verify equal forward, annuity, PV and risk for flat and scheduled 4% coupons in both directions.
+
+## Remaining pricing work by estimated effort
 
 ### Small, focused changes
 
-1. **Isolate cashflow reports (done).** Editing a `CashflowReport` leaves the compiled program and subsequent valuations unchanged.
-2. **Validate custom coupon events.** Reject inverted caps and floors, unsupported coupon types and explicit event indices that conflict with the leg's projection index before compilation.
-3. **Fix vanilla swaption coupon handling.** Require one entirely fixed leg with a constant strike and one entirely floating leg, derive strike and unit annuity from the schedule, and verify identical PV and risk for flat and explicit single-event 4% coupons.
 4. **Share Excel valuations.** Request PV and leg PVs together in [the book adapter](../apps/excel/src/quant_toolkit/xl/core/book.py), then restore column order and duplicates from one pricing result.
 5. **Remove redundant numerical work.** Start by computing discounted cashflows once in NumPy and avoiding deep copies of Greek arrays in the swaption pricer.
 6. **Establish performance baselines.** Record compilation, warm PV, PV plus DV01, scenario latency and peak memory for one trade and representative books before changing hot paths.
@@ -62,13 +78,21 @@ reproduced correctness issues and should ship first. Items 24–26 are deferred 
 ### Deferred — settlement, trades and positions
 
 24. **Specify swaption settlement.** Keep physical settlement as the default, require a method and payment date for cash settlement, and include exercise-contingent fees in the exercise decision.
-25. **Record trades and payments.** Preserve standalone instrument pricing and record executions, counterparties, premiums and unconditional fees on trades, with one explicit convention for signed quantity to avoid double-counting exposure.
+25. **Record trades and payments.** Attach the existing standalone `Payment` prototype to trade executions for fees and premiums. Record counterparties and apply quantity and direction once.
 26. **Derive positions and lots from trade history.** Group trades by instrument and book using an explicit lot-matching rule, and retain counterparty and netting-set detail for settlement and exposure reporting.
 
 **Regression case for item 26.** Buy 100 and 50 contracts, then sell 75 twice in the same book and contract.
 The position should show zero net quantity, zero open lots and 300 contracts traded. All four executions,
 realized P&L, fees and any unsettled cash must remain available. Offsetting OTC trades with different
 counterparties must remain separately identifiable even when aggregate market risk is zero.
+
+### Deferred — linked balances and settlement dates
+
+27. **Link composite phases.** Carry the closing balance through a leg boundary without creating a repayment and new advance. Reconcile cash interest and capitalized interest during negative amortization.
+28. **Support independently dated principal payments.** Reference the same resolved balance for coupons and exchanges. For MTM cross-currency swaps, separate FX fixing, value and settlement dates and test historical and projected resets.
+
+See [balance calculations and open questions](leg_design.md#later-work-and-open-questions)
+for the proposed accounting identity and the relationship to items 22–23.
 
 ## Design references
 
@@ -77,4 +101,4 @@ counterparties must remain separately identifiable even when aggregate market ri
 - [Pricing graph pilot, calibration and dynamic balances](dags/DAG-Financial-Math-and-Domain-Graphs.md#item-2--construct-graphs-for-each-finance-domain)
 - [Scenario reuse and provider selection](dags/DAG%20Implementation%20V2.md#8-applying-the-engine-to-quant-toolkit)
 - [Observation compression and schedule conventions](../packages/finance/src/quant_toolkit/finance/instruments/schedules/README.md#planned-changes)
-- [Versioned documents and frozen fixtures](../packages/common/src/quant_toolkit/common/object/README.md)
+- [Shared serializer and future versioning rules](../packages/common/src/quant_toolkit/common/object/README.md)

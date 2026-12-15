@@ -151,7 +151,7 @@ Set `rebind_template=True` to recompute it in the bumped markets. The swaption
 | Settlement calendar | Validate the existing `us_sifma` rules against Treasury settlement and delivery fixtures | `finance/dates/calendars/rules/impl/us_rule_sets.py` | Settlement, coupon and delivery dates |
 | Act/Act ICMA | new member `DayCountMethod.ActualActualICMA`; `period_fractions` gains keyword `reference` `(ref_starts, ref_ends, frequency)` and computes `days/(ref_days × freq)`; regular periods give exactly `1/freq`; implement `ActualActual` as ISDA at the same time | `finance/dates/day_counts/calculator.py` | UST accrued and coupon amounts |
 | 30/360 fix | `Thirty360` → US rule (`D1=31→30`; `D2=31→30 if D1 ∈ {30,31}`; end-of-February rules optional flag); keep the current code as `ThirtyE360` | same | the current implementation is 30E/360 under the wrong name |
-| No silent zero accrual | `CommonInstrument.day_count_method` has no default (required) — or validation rejects `Unused` on a leg with a non-zero coupon | `instruments/common_instrument.py` | a leg without a day count accrues zero today |
+| No silent zero accrual | Require a day count on the [composed leg](leg_design.md) and reject `Unused` | `instruments/leg.py` | A missing day count can silently eliminate coupon interest |
 | Discount spread | `KernelInputs.discount_spread: FloatArray (F,)` default 0; kernels use `DF · exp(−s·τ_pay)` with `τ_pay = days(as_of→pay)/365`; adjoint unchanged (constant) | `kernels/inputs.py`, `kernels/compiler.py`, `engines/numba/program.py`, `engines/jax/program.py` | per-bond z-spread; later CSA/funding spreads |
 | Conventions for a bond market | `MarketConventions.swap/deposit/fra` become `| None = None`; add `bond: BondConventions | None` (`coupon_frequency`, `day_count_method`, `settlement_lag`, `calendar`, `bdc`, `roll`, `yield_convention`, `price_quote`); register `("USD", "UST")` with `RateIndex(day_count=ActualActualICMA, fixing_calendar="SIFMA", tenor=None)` | `finance/conventions/` | curve name `"USD.UST"` and bond builders |
 
@@ -162,8 +162,8 @@ Set `rebind_template=True` to recompute it in the bumped markets. The swaption
 ```python
 @dataclass(kw_only=True)
 class Bond(Priceable):
-    """A fixed-coupon bullet bond. The leg is the truth the pricer reads (flat fields + schedule, as everywhere)."""
-    leg: CommonInstrument            # Fixed coupon, PrincipalExchange.Final, ActualActualICMA, SemiAnnually, Direction.Backward
+    """A fixed-coupon bullet bond with a final principal exchange."""
+    leg: Leg                         # FixedCoupon, Principal(face, exchange=PrincipalExchange.Final), semiannual ICMA
     issue_date: Date
     first_coupon_date: Date | None = None     # sets leg.first_regular_accrual_date for short/long first coupons
     security_id: str                          # CUSIP or ISIN; the key into a BondUniverse
