@@ -4,6 +4,10 @@ How a raw trade record becomes a price — from a row of data, through an instru
 compiled `PricingProgram`, repriced against market data. This document lays out the flow,
 the design decisions, and the patterns in play.
 
+This page describes the current `CommonInstrument` path. The [composed leg design](leg_design.md)
+explains how product builders will move to `Leg` while retaining `LegSpec` and `KernelInputs`.
+See the [pricing work plan](pricing_backlog.md) for migration checks.
+
 > **Backends & risk:** [engine_selection.md](engine_selection.md) — how a pricer's numeric
 > backend is determined by the product's model (and why greeks must come from that same engine).
 > [numba_engine.md](numba_engine.md) — the Numba engine implementation: analytic
@@ -214,7 +218,7 @@ basis ladders when a term curve shares a SOFR base.
 |---|---|---|
 | **Registry + Factory** | `common/registry.py`; `program_registry` keyed `Backend` (whole-portfolio engines); `kernel_registry` keyed `(kernel_id, Backend)` (narrow option kernels); `ConventionRegistry` keyed `(ccy, index)` | Pluggable dispatch; add an engine (a primal-only Rust program, say) or a convention without touching call sites. |
 | **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` and `CommonInstrument` | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. |
-| **Flat leg, schedule truth** | `CommonInstrument.coupon_schedule` | The leg is flat to write (`coupon_type`, `coupon_rate`, `spread`, `cap` ...) and a schedule to price: a supplied `CouponSchedule` tags the leg `coupon_type = Custom` and is used as is, otherwise the flat fields build a one-event schedule at construction. The compiler lowers only the schedule, so step-ups and fixed→float switches need no special path and the two faces cannot drift. `leg.replace(coupon_rate=...)` rebuilds a derived schedule and keeps a `Custom` one. Amortisation follows the same shape: `amortization` names a generator (`Bullet`, `StraightLine`, `LevelPay`) driven by the window fields, or a supplied `notional_schedule` tags the leg `Custom`; `notional_profile(leg, schedule)` is the one per-period array the compiler reads. |
+| **Flat leg, schedule truth** | `CommonInstrument.coupon_schedule` | The leg is flat to write (`coupon_type`, `coupon_rate`, `spread`, `cap` ...) and a schedule to price: a supplied `CouponSchedule` tags the leg `coupon_type = Custom` and is used as is, otherwise the flat fields build a one-event schedule at construction. The compiler lowers only the schedule, so the schedule governs step-ups and fixed→float switches. `leg.replace(coupon_rate=...)` rebuilds a derived schedule and keeps a `Custom` one. Amortisation follows the same shape: `amortization` names a generator (`Bullet`, `StraightLine`, `LevelPay`) driven by the window fields, or a supplied `notional_schedule` tags the leg `Custom`; `notional_profile(leg, schedule)` is the one per-period array the compiler reads. |
 | **Functor instruments (`Priceable`)** | `instruments/priceable.py`; `swap(market, requests=None)`, `deposit(market)`, `fra(market)`, `future(market)`, `swaption(market)` | An instrument is a standalone calculator routed through the same compile→reprice machinery — compiled once on first call, cached, then repriced per market. Each instrument class resolves its pricer through `pricer_registry` (`compile_instruments`); requests are lenient, so a measure a product does not answer reads `None`. |
 | **Lowering (source → IR → kernel)** | `compile_portfolio` lowers `CouponSchedule` → columns | One authored source of truth (the schedule); the columnar form is *derived*, never hand-authored — so no `RateSpec`-vs-event duplication. Bullet principal (`PrincipalExchange`) lowers to fixed flows with `rate = period_frac = 1`, so no kernel knows about it. |
 | **Struct-of-arrays (columnar)** | `KernelInputs` | Cache-friendly, vectorizable, and exactly what a numba/rust kernel consumes. Makes piecewise coupons free (a switch is just a varying column). |
@@ -416,6 +420,10 @@ step_up.coupon_type                # CouponType.Custom — the flat type says a 
 recv.replace(coupon_rate=1.0)      # a derived schedule follows the flat field (unit annuity)
 step_up.replace(coupon_rate=0.09)  # a Custom leg's schedule is the coupon; the flat field is ignored
 ```
+
+The [composed leg prototype](leg_prototype.md) handles these edits by replacing the entire
+coupon definition. The [product serialization reset](leg_design.md#product-serialization-reset)
+is planned for the switch to those builders.
 
 Deposits and FRAs are the same kind of thing — legs, not a second instrument family:
 `Deposit.spot_deposit(...)` is one fixed leg with `PrincipalExchange.Both`, `Fra.forward_starting(...)`

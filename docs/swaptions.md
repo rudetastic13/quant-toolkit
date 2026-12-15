@@ -74,7 +74,9 @@ black = Swaption.european(
   sets the direction of the underlying swap; `swaption.payer` reads it back from there.
 - `position` is the number of options held, `1.0` by default; pass `-1.0` for a sold option.
   PV, greeks and risk all scale with it.
-- `strike` becomes the fixed rate of the underlying swap.
+- `strike` becomes the fixed rate of the underlying swap. Use a flat fixed coupon with the
+  current pricer. An explicit schedule can survive the unit-coupon substitution and distort
+  the annuity. Scheduled strike validation and parity are [migration checks](pricing_backlog.md).
 - `vol_name` picks a cube other than the default.
 - There is no model argument. The option model follows the cube the swaption reads: a `Normal`
   cube prices Bachelier and a `Lognormal` cube prices Black. To price the same contract under

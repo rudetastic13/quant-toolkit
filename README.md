@@ -10,6 +10,8 @@ Interest-rate analytics for Python, with an optional Excel add-in.
 - [Pricing Architecture](docs/pricing_architecture.md) — how a trade flows from a data row
   through an instrument into a compiled `PricingProgram` and is repriced against market data,
   with diagrams, design decisions, and the patterns used.
+- [Composed leg design](docs/leg_design.md) — the decision to replace `CommonInstrument`,
+  [prototype examples](docs/leg_prototype.md) and [pricing work plan](docs/pricing_backlog.md).
 - [Curve and Rate Architecture](docs/curve_architecture.md) — the `ZeroCurve` → `YieldCurve`
   → `MarketContext` → `RateGenerator` layering, explicit calibration registration, and
   Numba pricing/risk example.

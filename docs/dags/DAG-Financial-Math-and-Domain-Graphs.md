@@ -144,6 +144,10 @@ For the repository's SOFR → UST-OTR → FTP fixture, shuffling helpers must pr
 
 ### 2C. Schedules and instrument compilation — separate geometry from balances
 
+The [composed leg design](../leg_design.md) assigns contractual balance rules to `Principal`.
+Two legs sharing those terms can have different level-pay balances when their coupon rates differ.
+Include rates and the relevant grid in the calculation's dependencies.
+
 Keep product factories and basic date operations direct. Introduce a builder where the compiler has genuinely optional work. Group compatible legs and generate flattened arrays with offsets.
 
 | Requested output | Required work | Work to skip |
