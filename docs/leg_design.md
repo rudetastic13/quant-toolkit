@@ -1,8 +1,8 @@
 # Composed legs and the migration from CommonInstrument
 
-**Accepted direction, migration pending.** Replace `CommonInstrument` with `Leg` as the contract
+**Contracts implemented. Direct compilation and product migration pending.** Replace `CommonInstrument` with `Leg` as the contract
 used by product builders. Keep the familiar product constructors and the numerical interface
-from `LegSpec` through `KernelInputs`. The [prototype](leg_prototype.md) demonstrates construction,
+from `LegSpec` through `KernelInputs`. The [contract guide](leg_prototype.md) demonstrates construction,
 editing, fees and timings. The [current pricing architecture](pricing_architecture.md) still uses
 `CommonInstrument`. The [work plan](pricing_backlog.md) tracks the transition.
 
@@ -57,20 +57,21 @@ pattern can usually use a factory on an existing product.
 
 ### Coupon rules and validation
 
-The prototype accepts the existing dated event classes. The target is a dated event holding
-a start date and a reusable coupon definition. A flat coupon and the same coupon inside a step
-should use the same validation and serialization. Preserve the averaging method, margin treatment,
-bounds and projection index when converting the existing events.
+`CouponEvent(start_date, coupon)` holds the same `FixedCoupon` or `FloatingCoupon` used on
+a flat leg. Each rule exposes the engine's `RateKind`. Floating rules take an explicit projection
+`CurveKey`. The adapter preserves margin treatment, spread and bounds when creating legacy events.
 
-- Components validate their own terms using `Validatable`. The leg checks coverage, a common
-  projection index, amortization dates and frequencies. Compilation checks alignment against
-  the generated grid. Market binding checks curves and fixings.
+- Assemble and edit terms freely, then call `leg.validate()` or let a product collect both legs
+  through `ValidationResult.validate_child`. The outer call decides which severities raise.
+  `validate(raise_on=set())` returns the complete report with indexed child paths.
+- The leg checks coverage, a common projection key, reset cadence, amortization dates and
+  frequencies. Missing dates skip only checks that need those dates. Compilation checks grid
+  alignment. Market binding checks curves and fixings.
 - A fixed step-up is wholly fixed but has no single strike. A fixed-to-floating leg needs
   projection and fails the vanilla swaption pairing check. Equal fixed events can define one strike.
 - Keep read-only accessors such as `leg.notional`, `leg.fixed_rate` and `leg.has_floating`.
-  Standard dataclass replacement must produce the same validated result as `leg.replace`.
-  The prototype is shallowly frozen. Nested schedules, dates and terms remain mutable, so
-  treat them as read-only and avoid caching derived classifications until that is enforced.
+  Standard dataclass replacement and `leg.replace` both defer validation. Events and schedules
+  are frozen. Treat nested dates and terms as read-only.
 
 ### Principal and settlement
 

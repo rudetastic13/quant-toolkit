@@ -1,0 +1,9 @@
+{
+  "__type__": "Amortization",
+  "__version__": 1,
+  "method": "StraightLine",
+  "start": "2028-06-01",
+  "end": null,
+  "term": null,
+  "frequency": "Annually"
+}

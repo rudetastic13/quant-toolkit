@@ -1,0 +1,6 @@
+{
+  "__type__": "leg.NotionalEvent",
+  "__version__": 1,
+  "start_date": "2028-06-01",
+  "notional": 750000
+}

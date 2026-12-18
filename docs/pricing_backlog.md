@@ -1,14 +1,14 @@
 # Pricing work plan
 
-## Next up — migrate product builders to composed legs
+## Next up — compile composed legs directly
 
 The [leg design decision](leg_design.md) records the reasons, ownership and migration sequence.
-The [prototype](leg_prototype.md) has runnable examples and construction timings. Current product
+The [contract guide](leg_prototype.md) has runnable examples and construction timings. Current product
 builders still use `CommonInstrument`.
 
 | Stage | Work | Completion check |
 | --- | --- | --- |
-| 1. Contracts | Unify flat and dated coupon definitions. Separate `Leg`, `Principal`, amortization and observation terms. | Both replacement APIs work for flat and dated terms. Test validation, explicit date anchors and native serialization. |
+| 1. Contracts (complete) | Unify flat and dated coupon definitions. Separate `Leg`, `Principal`, amortization and observation terms. | Both replacement APIs work for flat and dated terms. Test validation, explicit date anchors and native serialization. |
 | 2. Compilation | Compile `Leg` directly to `LegSpec`. | Compare all compiled columns, principal signs, cashflows, PV and risk for existing leg shapes. Benchmark construction through compilation against the current path. |
 | 3. Products | Switch swaps, deposits, FRAs, SOFR futures, swaptions and their consumers. | Preserve factory signatures, pass product and risk regressions, replace product fixtures and remove the adapter and `CommonInstrument`. |
 
@@ -19,13 +19,13 @@ The new fixtures must round-trip and reproduce PV and risk. Keep the common seri
 
 ### Evidence and outstanding checks
 
-- [x] [Prototype leg tests](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/test_leg.py)
+- [x] [Composed leg tests](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/test_leg.py)
   cover coupon edits, date changes, switching scheduled balances to a bullet, a delayed balloon
   and the same amortization with and without principal exchanges.
 - [x] [Payment tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_payments.py)
   cover signed fees, funding curve choice, expired payments and equivalence to a single principal exchange.
 - [x] The adapter reproduces compiled columns and NumPy and Numba PV for fixed level-pay and compounded SOFR legs.
-- [ ] Repeat those checks without the adapter and extend parity to batch pricing, risk and serialization.
+- [ ] Repeat the batch, PV and pillar-gradient checks without the adapter. Native contract round trips are covered.
 - [ ] Verify that direct compilation preserves the [cashflow report isolation regression](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_leg_pricer.py).
 
 The pricing graph pilot can proceed against the existing compiled arrays. Establish baselines
@@ -38,7 +38,7 @@ The common DAG, graph execution and scenario forks merged in #49. The finance gr
 [proposed](dags/DAG-Financial-Math-and-Domain-Graphs.md#delivery-sequence).
 
 1. **Cashflow report isolation (merged in #50).** Editing a returned report leaves compiled arrays and subsequent valuations unchanged. PV-only requests skip report allocation.
-2. **Coupon validation (prototype only).** Keep event, bound and projection checks when moving to composed coupons. Retire `CouponType.Custom` with the flat leg API.
+2. **Coupon validation (composed legs).** Explicit validation checks event order, bounds, projection keys and reset cadence. Retire `CouponType.Custom` with the flat leg API.
 3. **Vanilla swaption strike handling (pending).** Require one constant fixed strike opposite an entirely floating leg. Replace the full fixed schedule for unit-coupon valuation. Verify equal forward, annuity, PV and risk for flat and scheduled 4% coupons in both directions.
 
 ## Remaining pricing work by estimated effort
@@ -52,7 +52,7 @@ The common DAG, graph execution and scenario forks merged in #49. The finance gr
 ### Medium, bounded refactors
 
 7. **Extract financial calculators.** Move signed fixed-coupon aggregation, annuity, PV01 and par coupon into directly testable functions that exclude principal exchanges.
-8. **Extend `Validatable` across instruments and market inputs.** Cache class-local rules in reverse MRO order, preserve existing cooperative `super()` hooks during migration and test diamond inheritance and nested error paths.
+8. **[Extend `Validatable` across instruments and market inputs](validation_design.md).** Combine inherited and component checks, separate severity from domain categories, and test diamond inheritance and nested error paths.
 9. **Streamline leg compilation.** Lower each distinct event once, allocate columns in batches and populate principal flows without a separate array per payment.
 10. **Preserve reporting metadata.** Retain instrument, economic leg, accrual period and governing event identifiers so joined legs and principal flows can be reconciled.
 11. **Define engine capabilities.** Make pricing and optional adjoint support explicit so a compatible provider can supply both PV and gradients while respecting the requested backend.

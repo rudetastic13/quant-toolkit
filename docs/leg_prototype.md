@@ -1,9 +1,9 @@
-# Composed leg prototype
+# Composed leg contracts
 
 See the [design decision](leg_design.md) for the target API and the
 [pricing work plan](pricing_backlog.md) for what remains before product cutover.
 
-The [experimental Leg module](../packages/finance/src/quant_toolkit/finance/instruments/leg.py)
+The [Leg package](../packages/finance/src/quant_toolkit/finance/instruments/leg/)
 sits alongside `CommonInstrument`. Existing products and pricers keep their current interfaces.
 A leg combines a coupon and a principal. The principal holds the opening notional, the
 amortization rule or explicit balance schedule, and the exchange instructions.
@@ -13,13 +13,14 @@ amortization rule or explicit balance schedule, and the exchange instructions.
 ```python
 from dataclasses import replace
 
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
-from quant_toolkit.finance.instruments import AmortizationType, CouponType, PrincipalExchange
+from quant_toolkit.finance.instruments import AmortizationType, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
-    Amortization, FixedCoupon, FloatingCoupon, Leg, ObservationConvention, Principal,
+    Amortization, CouponEvent, CouponSchedule, FixedCoupon, FloatingCoupon, Leg,
+    NotionalEvent, NotionalSchedule, ObservationConvention, Principal, RateKind,
 )
 from quant_toolkit.finance.instruments.resolution import Swap
-from quant_toolkit.finance.instruments.schedules import CouponSchedule, FixedCouponEvent, NotionalEvent, NotionalSchedule
 
 start = Date(2026, 1, 15)
 step = Date(2028, 1, 15)
@@ -29,7 +30,7 @@ fixed = Leg(
     coupon=FixedCoupon(0.04),
 )
 floating = fixed.replace(
-    coupon=FloatingCoupon("USD.SOFR.1D", coupon_type=CouponType.GeometricAveraged),
+    coupon=FloatingCoupon(CurveKey.projection("USD", "SOFR"), rate_kind=RateKind.Compounded),
     observation=ObservationConvention(reset_frequency=Frequency.Daily),
 )
 assert floating.principal is fixed.principal
@@ -45,12 +46,14 @@ loan = fixed.replace(
         exchange=PrincipalExchange.Both,
     ),
 )
-balances = NotionalSchedule([NotionalEvent(step, 750_000)])
+balances = NotionalSchedule((NotionalEvent(step, 750_000),))
 scheduled = loan.replace(
-    coupon=CouponSchedule([FixedCouponEvent(start, 0.04), FixedCouponEvent(step, 0.05)]),
+    coupon=CouponSchedule((CouponEvent(start, fixed.coupon), CouponEvent(step, FixedCoupon(0.05)))),
     principal=replace(loan.principal, amortization=balances),
 )
 bullet = scheduled.replace(coupon=FixedCoupon(0.045), principal=replace(scheduled.principal, amortization=Amortization()))
+scheduled.validate()
+assert Leg.from_json(scheduled.to_json()) == scheduled
 assert scheduled.is_fixed and not scheduled.is_constant_coupon
 assert bullet.fixed_rate == 0.045
 assert bullet.principal.exchange is PrincipalExchange.Both
@@ -81,41 +84,49 @@ exercise belongs in the exercise decision until the obligation becomes unconditi
 A single-period leg with a zero coupon and unused day count has zero interest. A final principal
 exchange on that leg gives the same PV as the standalone payment, with an additional zero coupon row.
 
-## Design boundaries
+## Validation and persistence
 
-- Construction validates terms. A single rate follows the effective date. Explicit events retain their dates.
-  Scheduled floating events must name one common index, which unnamed events can inherit.
-- The opening notional applies until the first scheduled balance change. `PrincipalExchange` determines
-  whether balance changes settle. The existing compiler builds grids and resolves static balances.
-- Sharing `Principal` shares contractual terms. A level-pay balance path still depends on the
-  leg's rate and dates. Linked balances between periods of a composite instrument remain future work.
-- `Leg` and its new components are frozen. Treat referenced schedules, dates and terms as read-only.
-  Editing a shared object in place bypasses construction checks.
-- Use `to_common_instrument()` for current product constructors and JSON serialization. Loading that
-  document returns a `CommonInstrument`. The [new product documents](leg_design.md#product-serialization-reset)
-  will load composed legs directly once the migration is complete.
+Low-level construction, replacement and document loading defer validation. Validate a complete leg
+explicitly, or collect it as a child when validating a product. The temporary `to_common_instrument()`
+adapter checks the assembled leg before translating it for today's pricers.
+
+```python
+incomplete = floating.replace(effective=None, principal=Principal(-1))
+report = incomplete.validate(raise_on=set())
+assert len(report.failures) == 2
+assert any(error.path == "principal" for error in report.failures)
+```
+
+- Provide a projection `CurveKey` for each floating rule. A simple float uses `RateKind.Float`.
+  Averaging and compounding require an explicit reset frequency, daily for an overnight index.
+- A flat coupon follows the effective date. Explicit events retain their dates. Use tuples for
+  the event sequences. The opening notional applies until the first balance change.
+- `PrincipalExchange` determines settlement. Sharing a principal shares terms. A level-pay
+  balance path still depends on rates and dates.
+- The dataclasses and event sequences are frozen. Treat the shared `Date` and `Term` objects as
+  read-only, including curve tenors.
+- Save the leg directly. The JSON document stores a curve key as text and restores it as a
+  `CurveKey`. No derived classifications or pricing grids are persisted.
 
 ## Construction cost
 
-Microseconds per leg on an arm64 machine running Python 3.12.16, best of five samples of 2,000 calls.
-Each timed call creates the contract and coupon. The shared column reuses a validated principal,
-including its balance schedule in the last row. Other columns construct all supplied terms.
-The benchmark compares serialized terms outside the timer. It excludes grid generation and pricing.
+Microseconds per leg on Python 3.12.16, best of five samples of 2,000 calls. Each column includes
+construction. The shared case reuses a principal. The validation column calls `leg.validate()`
+once. Conversion includes validation and rebuilding the legacy representation. The comparison
+checks serialized terms outside the timer and excludes grid generation and pricing.
 
-| Contract | CommonInstrument | Leg | Leg with shared principal | Leg plus conversion |
-| --- | ---: | ---: | ---: | ---: |
-| Fixed bullet | 5.6 | 3.7 | 2.9 | 10.6 |
-| Compounded SOFR | 6.3 | 5.4 | 4.7 | 13.5 |
-| Straight-line amortization | 5.5 | 5.8 | 3.9 | 12.8 |
-| Dated coupons and balances | 4.9 | 6.2 | 4.8 | 11.2 |
+| Contract | CommonInstrument | Leg | Shared principal | Leg + validation | Leg + conversion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed bullet | 5.6 | 1.6 | 1.4 | 4.6 | 11.7 |
+| Compounded SOFR | 6.3 | 2.6 | 2.3 | 6.6 | 15.8 |
+| Straight-line amortization | 5.4 | 2.2 | 1.4 | 4.9 | 11.6 |
+| Dated coupons and balances | 4.6 | 2.8 | 2.1 | 9.7 | 15.9 |
 
-The baseline is `CommonInstrument` at `97fc50a`. With a fresh principal, the prototype
-constructs flat coupons faster and spends more time on straight-line and explicitly scheduled
-legs. The prototype also checks dated coupon terms and scheduled balances at construction.
-
-A flat `Leg` defers creating a single-event schedule. Conversion constructs and validates a second
-contract, so the combined path costs more. The next useful comparison is direct compilation from
-`Leg`, checking the same numerical inputs and measuring total time through compilation.
+`CommonInstrument` validates at construction. Compare it with the validation column for
+the cost of a checked leg. Dated contracts now validate every event and coupon. The original
+prototype reused legacy events in the adapter and recorded 2.29× the legacy construction cost
+for dated terms. Rebuilding them now takes about 3.5× including validation. The next comparison
+should measure direct compilation through `LegSpec` without the adapter.
 
 ```bash
 python -m pytest --no-cov -s packages/finance/src/quant_toolkit/finance/tests/performance/test_leg_construction_perf.py

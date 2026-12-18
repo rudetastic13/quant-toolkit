@@ -1,0 +1,10 @@
+{
+  "__type__": "ObservationConvention",
+  "__version__": 1,
+  "reset_frequency": "Daily",
+  "fixing_type": "Arrears",
+  "calendar": null,
+  "lookback": null,
+  "lockout": null,
+  "lookback_style": null
+}

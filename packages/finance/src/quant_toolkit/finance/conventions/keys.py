@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from quant_toolkit.common.object import register_type
 from quant_toolkit.finance.dates import Term
 from quant_toolkit.finance.dates.term.term_type import TermType
 
@@ -193,3 +194,6 @@ class CurveKey:
 
     def __repr__(self) -> str:
         return f"CurveKey({str(self)!r})"
+
+
+register_type(CurveKey, str, CurveKey.parse)
