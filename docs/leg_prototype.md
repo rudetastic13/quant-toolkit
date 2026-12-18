@@ -87,14 +87,14 @@ exchange on that leg gives the same PV as the standalone payment, with an additi
 ## Validation and persistence
 
 Low-level construction, replacement and document loading defer validation. Validate a complete leg
-explicitly, or collect it as a child when validating a product. The temporary `to_common_instrument()`
+explicitly, or [declare it as a component](validation_design.md) of a product. The temporary `to_common_instrument()`
 adapter checks the assembled leg before translating it for today's pricers.
 
 ```python
 incomplete = floating.replace(effective=None, principal=Principal(-1))
-report = incomplete.validate(raise_on=set())
+report = incomplete.validate(None)
 assert len(report.failures) == 2
-assert any(error.path == "principal" for error in report.failures)
+assert any(error.path == "principal.notional" for error in report.failures)
 ```
 
 - Provide a projection `CurveKey` for each floating rule. A simple float uses `RateKind.Float`.

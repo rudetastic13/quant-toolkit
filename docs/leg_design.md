@@ -62,8 +62,8 @@ a flat leg. Each rule exposes the engine's `RateKind`. Floating rules take an ex
 `CurveKey`. The adapter preserves margin treatment, spread and bounds when creating legacy events.
 
 - Assemble and edit terms freely, then call `leg.validate()` or let a product collect both legs
-  through `ValidationResult.validate_child`. The outer call decides which severities raise.
-  `validate(raise_on=set())` returns the complete report with indexed child paths.
+  through [`_validation_components()`](validation_design.md). The outer call sets the severity threshold.
+  `validate(None)` returns the complete report with indexed child paths.
 - The leg checks coverage, a common projection key, reset cadence, amortization dates and
   frequencies. Missing dates skip only checks that need those dates. Compilation checks grid
   alignment. Market binding checks curves and fixings.

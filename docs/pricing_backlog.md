@@ -52,7 +52,7 @@ The common DAG, graph execution and scenario forks merged in #49. The finance gr
 ### Medium, bounded refactors
 
 7. **Extract financial calculators.** Move signed fixed-coupon aggregation, annuity, PV01 and par coupon into directly testable functions that exclude principal exchanges.
-8. **[Extend `Validatable` across instruments and market inputs](validation_design.md).** Combine inherited and component checks, separate severity from domain categories, and test diamond inheritance and nested error paths.
+8. **[Extend structured validation to market inputs](validation_design.md).** The shared MRO walk, component traversal and severity thresholds are implemented. Composed legs use them today.
 9. **Streamline leg compilation.** Lower each distinct event once, allocate columns in batches and populate principal flows without a separate array per payment.
 10. **Preserve reporting metadata.** Retain instrument, economic leg, accrual period and governing event identifiers so joined legs and principal flows can be reconciled.
 11. **Define engine capabilities.** Make pricing and optional adjoint support explicit so a compatible provider can supply both PV and gradients while respecting the requested backend.

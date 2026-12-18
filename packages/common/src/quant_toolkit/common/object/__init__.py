@@ -13,9 +13,9 @@ from quant_toolkit.common.object.serializer import (
 from quant_toolkit.common.object.validation import (
     Validatable,
     ValidationException,
+    ValidationLevel,
     ValidationMessage,
     ValidationResult,
-    ValidationType,
 )
 
 __all__ = [
@@ -31,7 +31,7 @@ __all__ = [
     "serializable",
     "upgrade",
     "ValidationException",
+    "ValidationLevel",
     "ValidationMessage",
     "ValidationResult",
-    "ValidationType",
 ]

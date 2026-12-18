@@ -183,7 +183,7 @@ For a receiving leg with four periods, accrue coupons on 100, 75, 50 and 25. Eve
 | Compile | Applicable event dates and principal changes align with generated accrual boundaries. An earlier event can already govern the first period |
 | Market binding | Curves exist, past resets have fixings, the vol cube's units match the option model |
 
-Defer checks during component construction and replacement. A product can call `result.validate_child("pay_leg", self.pay_leg)` and repeat for the receive leg inside `_validate_impl`. The outer `validate()` raises once with all failures. `validate(raise_on=set())` returns the report without raising. Guard only comparisons that require unavailable fields. A future base-to-derived walk over the method resolution order should run each class-local rule once. Preserve cooperative `super()` validation until that change is tested against diamonds and nested failures. Keep checks that require a generated schedule or a market at their respective boundaries. The kernel receives validated inputs.
+Defer checks during component construction and replacement. A product declares its legs through [`_validation_components()`](validation_design.md). The shared validator collects child findings with field paths and calls each class-local rule once in reverse MRO order. `validate()` raises once on failures. `validate(None)` returns every finding without raising. Guard only comparisons that require unavailable fields. Keep checks that require a generated schedule or a market at their respective boundaries.
 
 ### 5.4 Serialization
 

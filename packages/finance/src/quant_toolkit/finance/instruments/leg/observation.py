@@ -7,6 +7,7 @@ from quant_toolkit.finance.dates import Frequency, Term
 from quant_toolkit.finance.dates.enums import FixingType
 from quant_toolkit.finance.dates.term import TermType
 from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle
+from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
 
 @serializable("ObservationConvention")
@@ -27,16 +28,17 @@ class ObservationConvention(CommonObject):
     lockout: Term | None = None
     lookback_style: LookbackStyle | None = None
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validate_impl(self, result: ValidationResult) -> None:
         if self.reset_frequency is not None and not isinstance(self.reset_frequency, Frequency):
-            result.add_failure("expected a reset frequency")
+            result.add_failure(
+                "expected a reset frequency", path="reset_frequency", category=Category.InvalidProjection
+            )
         if not isinstance(self.fixing_type, FixingType):
-            result.add_failure("expected a FixingType")
+            result.add_failure("expected a FixingType", path="fixing_type", category=Category.InvalidProjection)
         if self.calendar is not None and (not isinstance(self.calendar, str) or not self.calendar.strip()):
-            result.add_failure("expected a fixing calendar name")
+            result.add_failure("expected a fixing calendar name", path="calendar", category=Category.InvalidProjection)
         if self.lookback_style is not None and not isinstance(self.lookback_style, LookbackStyle):
-            result.add_failure("expected a LookbackStyle")
+            result.add_failure("expected a LookbackStyle", path="lookback_style", category=Category.InvalidProjection)
         for name in ("lookback", "lockout"):
             term = getattr(self, name)
             if term is not None and (
@@ -45,5 +47,6 @@ class ObservationConvention(CommonObject):
                 or term.term_type != TermType.BusinessDays
                 or term.term_length < 0
             ):
-                result.add_failure(f"{name} must be a nonnegative business-day term")
-        return result
+                result.add_failure(
+                    f"{name} must be a nonnegative business-day term", path=name, category=Category.InvalidProjection
+                )

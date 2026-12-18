@@ -9,5 +9,5 @@ class CommonObject(Serializable, Validatable):
 
     Composes ``Serializable`` (JSON round-trip with dtype-aware numpy and
     polymorphic ``__type__`` registry) and ``Validatable`` (structured
-    ``_validate_impl`` → ``ValidationResult`` contract).
+    ``_validate_impl(result)`` hooks with a shared collector).
     """
