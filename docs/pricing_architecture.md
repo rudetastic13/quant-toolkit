@@ -4,8 +4,9 @@ How a raw trade record becomes a price — from a row of data, through an instru
 compiled `PricingProgram`, repriced against market data. This document lays out the flow,
 the design decisions, and the patterns in play.
 
-This page describes the current `CommonInstrument` path. The [composed leg design](leg_design.md)
-explains how product builders will move to `Leg` while retaining `LegSpec` and `KernelInputs`.
+Products still build `CommonInstrument` legs. `leg_spec` also lowers a composed `Leg` directly, so
+products can switch without changing `LegSpec` or `KernelInputs`. The [composed leg design](leg_design.md)
+describes that migration.
 See the [pricing work plan](pricing_backlog.md) for migration checks.
 
 > **Backends & risk:** [engine_selection.md](engine_selection.md) — how a pricer's numeric
@@ -220,7 +221,7 @@ basis ladders when a term curve shares a SOFR base.
 | **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` and `CommonInstrument` | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. |
 | **Flat leg, schedule truth** | `CommonInstrument.coupon_schedule` | The leg is flat to write (`coupon_type`, `coupon_rate`, `spread`, `cap` ...) and a schedule to price: a supplied `CouponSchedule` tags the leg `coupon_type = Custom` and is used as is, otherwise the flat fields build a one-event schedule at construction. The compiler lowers only the schedule, so the schedule governs step-ups and fixed→float switches. `leg.replace(coupon_rate=...)` rebuilds a derived schedule and keeps a `Custom` one. Amortisation follows the same shape: `amortization` names a generator (`Bullet`, `StraightLine`, `LevelPay`) driven by the window fields, or a supplied `notional_schedule` tags the leg `Custom`; `notional_profile(leg, schedule)` is the one per-period array the compiler reads. |
 | **Functor instruments (`Priceable`)** | `instruments/priceable.py`; `swap(market, requests=None)`, `deposit(market)`, `fra(market)`, `future(market)`, `swaption(market)` | An instrument is a standalone calculator routed through the same compile→reprice machinery — compiled once on first call, cached, then repriced per market. Each instrument class resolves its pricer through `pricer_registry` (`compile_instruments`); requests are lenient, so a measure a product does not answer reads `None`. |
-| **Lowering (source → IR → kernel)** | `compile_portfolio` lowers `CouponSchedule` → columns | One authored source of truth (the schedule); the columnar form is *derived*, never hand-authored — so no `RateSpec`-vs-event duplication. Bullet principal (`PrincipalExchange`) lowers to fixed flows with `rate = period_frac = 1`, so no kernel knows about it. |
+| **Lowering (source → IR → kernel)** | `leg_spec` resolves a leg to `LegSpec`; `compile_portfolio` assembles columns | One authored source of truth (the schedule); `leg_spec` lowers each distinct event once into per-period `CouponTerms` and resolves balances and principal flows, so the columnar form is *derived*, never hand-authored. Principal flows are fixed rows with `rate = period_frac = 1`, so no kernel knows about them. |
 | **Struct-of-arrays (columnar)** | `KernelInputs` | Cache-friendly, vectorizable, and exactly what a numba/rust kernel consumes. Makes piecewise coupons free (a switch is just a varying column). |
 | **Compile-once / reprice-many** | `PricingProgram.reprice` | A scenario/bump is one array pass, not a rebuild. |
 | **Flatten-and-reduce** | rate kernels + dcf reducer | Ragged per-fixing work becomes segmented `reduceat`; no per-flow Python. |
@@ -283,8 +284,8 @@ basis ladders when a term curve shares a SOFR base.
   `RiskEngine` front door that dispatches between them per
   [engine_selection.md](engine_selection.md) §7 — the clean replacement for the legacy
   rebuild-per-pillar KRD.
-- **Amortisation.** Built Oct 2026. `LegSpec.notional` is a per-period array and the compiler
-  lowers the principal flows from it: under `PrincipalExchange.Final` each drop in outstanding
+- **Amortisation.** Built Oct 2026. `LegSpec.notional` is a per-period array and `principal_flows`
+  derives the principal cash from it: under `PrincipalExchange.Final` each drop in outstanding
   notional is paid on its payment date, so a bullet repays once, an amortiser as it goes, and a
   balance left on the balloon date is repaid there. The leg says what is outstanding through
   `quant_toolkit.finance.instruments.schedules.amortization`:

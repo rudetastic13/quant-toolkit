@@ -125,8 +125,10 @@ checks serialized terms outside the timer and excludes grid generation and prici
 `CommonInstrument` validates at construction. Compare it with the validation column for
 the cost of a checked leg. Dated contracts now validate every event and coupon. The original
 prototype reused legacy events in the adapter and recorded 2.29× the legacy construction cost
-for dated terms. Rebuilding them now takes about 3.5× including validation. The next comparison
-should measure direct compilation through `LegSpec` without the adapter.
+for dated terms. Rebuilding them now takes about 3.5× including validation. Construction through
+compilation is measured separately in
+[test_leg_compilation_perf.py](../packages/finance/src/quant_toolkit/finance/tests/performance/test_leg_compilation_perf.py):
+the direct path is 0.9–1.0× the `CommonInstrument` path for flat legs and 1.2× for dated terms.
 
 ```bash
 python -m pytest --no-cov -s packages/finance/src/quant_toolkit/finance/tests/performance/test_leg_construction_perf.py

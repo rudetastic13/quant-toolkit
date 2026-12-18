@@ -311,3 +311,70 @@ def build_payment_schedule(
         reset_ends=reset_ends,
         observations=observations,
     )
+
+
+def governing_index(anchors: np.ndarray, accrual_starts: np.ndarray) -> np.ndarray:
+    """Index of the dated event governing each accrual period.
+
+    An event governs every period starting on or after its anchor and before the next
+    anchor. ``side="right"`` makes a period starting exactly on an anchor take that event.
+    Periods before the first anchor take the first event.
+
+    Parameters
+    ----------
+    anchors : ndarray of datetime64[D], shape (n_events,)
+        Strictly increasing event dates.
+    accrual_starts : ndarray of datetime64[D], shape (n_periods,)
+
+    Returns
+    -------
+    ndarray of intp, shape (n_periods,)
+    """
+    index = np.searchsorted(anchors, accrual_starts, side="right") - 1
+    np.clip(index, 0, anchors.shape[0] - 1, out=index)
+    return index
+
+
+def align_anchors(anchors: np.ndarray, schedule: PaymentSchedule, bdc: BDC, calendar: str, *, path: str) -> np.ndarray:
+    """Roll dated events onto the accrual grid and check that each later event starts a period.
+
+    An anchor on an unadjusted roll date rolls to the same business day as the accrual
+    boundary. Anchors on or before the first accrual start govern the first period.
+
+    Parameters
+    ----------
+    anchors : ndarray of datetime64[D], shape (n_events,)
+        Authored event dates.
+    schedule : PaymentSchedule
+        The leg's generated grid.
+    bdc : BDC
+        Business-day convention applied to the accrual boundaries.
+    calendar : str
+        Calendar applied to the accrual boundaries.
+    path : str
+        Contract path of the events, used in the error message.
+
+    Returns
+    -------
+    ndarray of datetime64[D], shape (n_events,)
+        Adjusted anchors for ``governing_index``.
+
+    Raises
+    ------
+    ValueError
+        If an event after the first period does not start an accrual period.
+    """
+    adjusted = _dt_utils.adjust_date(anchors, bdc, calendar)
+    starts = schedule.accrual_starts
+    # starts is sorted: an anchor starts a period when the insertion point holds an equal date.
+    position = np.searchsorted(starts, adjusted)
+    on_grid = starts[np.minimum(position, starts.shape[0] - 1)] == adjusted
+    misaligned = (adjusted > starts[0]) & ~on_grid
+    if misaligned.any():
+        i = int(np.flatnonzero(misaligned)[0])
+        k = int(position[i]) - 1
+        raise ValueError(
+            f"{path}[{i}].start_date {anchors[i]} does not start an accrual period; "
+            f"it falls inside the period {starts[k]} to {schedule.accrual_ends[k]}"
+        )
+    return adjusted

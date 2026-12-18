@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, asdict
 from typing import Sequence, ClassVar, Self
-import numpy as np
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import CouponType, MarginTreatment
 from quant_toolkit.common.object.serializer import serializable
@@ -144,15 +143,3 @@ class CouponSchedule(BaseSchedule):
         data = {key: val for key, val in vars(instrument).items() if val is not None}
         data["start_date"] = instrument.effective
         return cls(events=[CouponEvent.from_dict(data)])
-
-    def schedule_from_accrual_grid(self, accrual_grid: np.ndarray) -> np.ndarray:
-        """Map each accrual date to the index of the event governing it.
-
-        An event governs every accrual period whose start is on/after the event's anchor
-        date and before the next event's. ``side="right"`` is required so a period that
-        starts exactly on an event boundary picks up that event (not the prior one).
-        """
-        schedule_dates = np.array([event.start_date.to_numpy() for event in self.events], dtype="datetime64[D]")
-        res = np.searchsorted(schedule_dates, accrual_grid, side="right") - 1
-        np.clip(res, 0, len(self.events) - 1, out=res)
-        return res

@@ -1,4 +1,9 @@
-from .amortization import NotionalEvent, NotionalSchedule, notional_profile
+from .amortization import (
+    NotionalEvent,
+    NotionalSchedule,
+    notional_profile,
+    principal_flows,
+)
 from .base_schedule import BaseEvent, BaseSchedule
 from .coupon_schedule import (
     AveragedCouponEvent,
@@ -22,6 +27,7 @@ __all__ = [
     "NotionalEvent",
     "NotionalSchedule",
     "notional_profile",
+    "principal_flows",
     "PaymentSchedule",
     "build_payment_schedule",
 ]

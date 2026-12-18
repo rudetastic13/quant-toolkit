@@ -46,8 +46,9 @@ class Leg(CommonObject):
     Call validate() on the assembled leg or collect it in a product validation.
     Construction and replacement defer checks. Dates and terms are shared
     by reference and must be treated as read-only.
-    Payment grid alignment belongs to compilation. The temporary legacy adapter
-    validates the leg before constructing a CommonInstrument.
+    Payment grid alignment belongs to compilation. ``leg_spec`` validates the leg,
+    then checks dated events against the generated accrual grid. The temporary
+    legacy adapter validates before constructing a CommonInstrument.
 
     Examples
     --------

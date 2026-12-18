@@ -11,15 +11,11 @@ from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, BDC
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.context import MarketContext
-from quant_toolkit.finance.instruments.schedules.payment_schedule import build_payment_schedule
-from quant_toolkit.finance.instruments.schedules.coupon_schedule import (
-    CouponSchedule,
-    FixedCouponEvent,
-    CompoundedCouponEvent,
-)
-from quant_toolkit.finance.instruments.enums import PrincipalExchange
+from quant_toolkit.finance.instruments.schedules.amortization import principal_flows
+from quant_toolkit.finance.instruments.schedules.payment_schedule import build_payment_schedule, governing_index
+from quant_toolkit.finance.instruments.enums import MarginTreatment, PrincipalExchange
 from quant_toolkit.finance.pricing.engines.numpy.program import NumpyProgram
-from quant_toolkit.finance.pricing.kernels import LegSpec, compile_portfolio
+from quant_toolkit.finance.pricing.kernels import CouponTerms, LegSpec, compile_portfolio
 from quant_toolkit.finance.pricing.kernels.inputs import NO_CAP, NO_FLOOR
 from quant_toolkit.finance.pricing.types import RateKind
 
@@ -30,6 +26,20 @@ CURVE = "USD.SOFR.1D"
 
 def _notional(ps, amount: float = 100.0) -> np.ndarray:
     return np.full(ps.n_periods, amount)
+
+
+def _fixed(rate: float) -> tuple:
+    return (RateKind.Fixed, rate, 0.0, NO_FLOOR, NO_CAP, NO_FLOOR, MarginTreatment.Inclusive)
+
+
+def _compounded(*, index_floor=NO_FLOOR, cap=NO_CAP, floor=NO_FLOOR) -> tuple:
+    return (RateKind.Compounded, 0.0, 0.0, index_floor, cap, floor, MarginTreatment.Inclusive)
+
+
+def _coupon(ps, *events: tuple[Date, tuple]) -> CouponTerms:
+    """Resolve dated coupon rows onto the schedule's accrual periods."""
+    anchors = np.array([date.to_numpy() for date, _ in events], dtype="datetime64[D]")
+    return CouponTerms.from_events([row for _, row in events], governing_index(anchors, ps.accrual_starts))
 
 
 def _market(origin="2026-06-01"):
@@ -51,11 +61,12 @@ class TestFixedStepUpBond(UnitTest):
     def test_step_up_rates_lowered_per_period(self):
         # 3% for y1-2, 4% y3, 5% y4 — a step-up encoded as 3 events on one leg
         ps = _annual_schedule(4)
-        coupon = CouponSchedule(events=[
-            FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=0.03),
-            FixedCouponEvent(start_date=Date(2028, 6, 1), coupon_rate=0.04),
-            FixedCouponEvent(start_date=Date(2029, 6, 1), coupon_rate=0.05),
-        ])
+        coupon = _coupon(
+            ps,
+            (Date(2026, 6, 1), _fixed(0.03)),
+            (Date(2028, 6, 1), _fixed(0.04)),
+            (Date(2029, 6, 1), _fixed(0.05)),
+        )
         leg = LegSpec(ps, coupon, sign=1.0, discount_curve=CURVE, projection_curve=None,
                       notional=_notional(ps), instrument=0)
         ki = compile_portfolio([leg])
@@ -67,11 +78,12 @@ class TestFixedStepUpBond(UnitTest):
         mkt, curve = _market()
         ps = _annual_schedule(4)
         rates = [0.03, 0.03, 0.04, 0.05]
-        coupon = CouponSchedule(events=[
-            FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=0.03),
-            FixedCouponEvent(start_date=Date(2028, 6, 1), coupon_rate=0.04),
-            FixedCouponEvent(start_date=Date(2029, 6, 1), coupon_rate=0.05),
-        ])
+        coupon = _coupon(
+            ps,
+            (Date(2026, 6, 1), _fixed(0.03)),
+            (Date(2028, 6, 1), _fixed(0.04)),
+            (Date(2029, 6, 1), _fixed(0.05)),
+        )
         leg = LegSpec(ps, coupon, 1.0, CURVE, None, _notional(ps), 0)
         res = NumpyProgram(compile_portfolio([leg])).reprice(mkt)
 
@@ -94,13 +106,13 @@ class TestParCompoundedSwap(UnitTest):
 
         fixed_leg = LegSpec(
             fixed_ps,
-            CouponSchedule(events=[FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=par)]),
+            _coupon(fixed_ps, (Date(2026, 6, 1), _fixed(par))),
             sign=1.0, discount_curve=CURVE, projection_curve=None,
             notional=_notional(fixed_ps), instrument=0,
         )
         float_leg = LegSpec(
             float_ps,
-            CouponSchedule(events=[CompoundedCouponEvent(start_date=Date(2026, 6, 1))]),
+            _coupon(float_ps, (Date(2026, 6, 1), _compounded())),
             sign=-1.0, discount_curve=CURVE, projection_curve=CURVE,
             notional=_notional(float_ps), instrument=0,
         )
@@ -120,9 +132,9 @@ class TestParCompoundedSwap(UnitTest):
 
         legs = []
         for inst in (0, 1):
-            legs.append(LegSpec(fixed_ps, CouponSchedule(events=[FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=par)]),
+            legs.append(LegSpec(fixed_ps, _coupon(fixed_ps, (Date(2026, 6, 1), _fixed(par))),
                                 1.0, CURVE, None, _notional(fixed_ps), inst))
-            legs.append(LegSpec(float_ps, CouponSchedule(events=[CompoundedCouponEvent(start_date=Date(2026, 6, 1))]),
+            legs.append(LegSpec(float_ps, _coupon(float_ps, (Date(2026, 6, 1), _compounded())),
                                 -1.0, CURVE, CURVE, _notional(float_ps), inst))
         res = NumpyProgram(compile_portfolio(legs)).reprice(mkt)
         self.assertEqual(res.instrument_pv.shape[0], 2)
@@ -135,11 +147,12 @@ class TestPiecewiseSwitches(UnitTest):
         # one leg: y1 fixed, y2-3 compounded SOFR, y4 fixed — arbitrary switches
         mkt, _ = _market()
         ps = _annual_schedule(4, build_obs=True)
-        coupon = CouponSchedule(events=[
-            FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=0.035),
-            CompoundedCouponEvent(start_date=Date(2027, 6, 1)),
-            FixedCouponEvent(start_date=Date(2029, 6, 1), coupon_rate=0.05),
-        ])
+        coupon = _coupon(
+            ps,
+            (Date(2026, 6, 1), _fixed(0.035)),
+            (Date(2027, 6, 1), _compounded()),
+            (Date(2029, 6, 1), _fixed(0.05)),
+        )
         leg = LegSpec(ps, coupon, 1.0, CURVE, CURVE, _notional(ps), 0)
         ki = compile_portfolio([leg])
         np.testing.assert_array_equal(
@@ -163,14 +176,12 @@ class TestOptionalBounds(UnitTest):
 
     def _compile_with(self, *, index_floor, cap, floor):
         ps = _annual_schedule(2, build_obs=True)
-        ev = CompoundedCouponEvent(
-            start_date=Date(2026, 6, 1), index_floor=index_floor, cap=cap, floor=floor,
-        )
-        leg = LegSpec(ps, CouponSchedule(events=[ev]), 1.0, CURVE, CURVE, _notional(ps), 0)
+        row = _compounded(index_floor=index_floor, cap=cap, floor=floor)
+        leg = LegSpec(ps, _coupon(ps, (Date(2026, 6, 1), row)), 1.0, CURVE, CURVE, _notional(ps), 0)
         return compile_portfolio([leg])
 
-    def test_none_lowers_to_sentinels(self):
-        ki = self._compile_with(index_floor=None, cap=None, floor=None)
+    def test_sentinels_pass_through(self):
+        ki = self._compile_with(index_floor=NO_FLOOR, cap=NO_CAP, floor=NO_FLOOR)
         self.assertTrue(np.all(ki.index_floor == NO_FLOOR))
         self.assertTrue(np.all(ki.cap == NO_CAP))
         self.assertTrue(np.all(ki.floor == NO_FLOOR))
@@ -189,8 +200,9 @@ class TestPrincipalLowering(UnitTest):
 
     def _leg(self, notional, exchange):
         ps = _annual_schedule(4)
-        coupon = CouponSchedule(events=[FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=0.03)])
-        return ps, LegSpec(ps, coupon, 1.0, CURVE, None, notional, 0, principal_exchange=exchange)
+        coupon = _coupon(ps, (Date(2026, 6, 1), _fixed(0.03)))
+        dates, amounts = principal_flows(ps, notional, exchange)
+        return ps, LegSpec(ps, coupon, 1.0, CURVE, None, notional, 0, dates, amounts)
 
     def test_bullet_repays_at_maturity_only(self):
         ps, leg = self._leg(_notional(ps=_annual_schedule(4)), PrincipalExchange.Both)
@@ -229,6 +241,12 @@ class TestPrincipalLowering(UnitTest):
 
     def test_notional_must_be_one_value_per_period(self):
         ps = _annual_schedule(4)
-        coupon = CouponSchedule(events=[FixedCouponEvent(start_date=Date(2026, 6, 1), coupon_rate=0.03)])
+        coupon = _coupon(ps, (Date(2026, 6, 1), _fixed(0.03)))
         with self.assertRaises(ValueError):
             compile_portfolio([LegSpec(ps, coupon, 1.0, CURVE, None, np.array([100.0, 50.0]), 0)])
+
+    def test_coupon_terms_must_be_one_value_per_period(self):
+        ps = _annual_schedule(4)
+        coupon = _coupon(_annual_schedule(2), (Date(2026, 6, 1), _fixed(0.03)))
+        with self.assertRaisesRegex(ValueError, "coupon must have one value per period"):
+            compile_portfolio([LegSpec(ps, coupon, 1.0, CURVE, None, _notional(ps), 0)])
