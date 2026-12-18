@@ -1,33 +1,37 @@
-"""Compare fresh leg construction with and without adapting to today's pricers.
+"""Measure construction, explicit validation and adaptation to existing pricers.
 
 Run this file with ``python -m pytest --no-cov -s``. Each call builds the
 contract and its coupon terms from shared scalar inputs. Only the shared
 principal case reuses the amortization rule or notional schedule. The
 benchmark excludes payment grid generation, market binding and pricing.
+The two construction-only cases defer validation. Both the validated and
+adapted cases check the entire tree. CommonInstrument validates on creation.
 """
 
 from quant_toolkit.common.testing import PerformanceTest
 from quant_toolkit.common.testing.benchmark import Benchmark, BenchmarkSuite, expects_dir_for
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments import AmortizationType, CommonInstrument, CouponType
+from quant_toolkit.finance.instruments import schedules as legacy
 from quant_toolkit.finance.instruments.leg import (
     Amortization,
+    CouponEvent,
+    CouponSchedule,
     FixedCoupon,
     FloatingCoupon,
     Leg,
     ObservationConvention,
-    Principal,
-)
-from quant_toolkit.finance.instruments.schedules import (
-    CouponSchedule,
-    FixedCouponEvent,
     NotionalEvent,
     NotionalSchedule,
+    Principal,
+    RateKind,
 )
 
 START = Date(2026, 1, 15)
 STEP = Date(2028, 1, 15)
 INDEX = "USD.SOFR.1D"
+KEY = CurveKey.parse(INDEX)
 TERMS = dict(
     effective=START,
     maturity=Date(2031, 1, 15),
@@ -38,11 +42,11 @@ TERMS = dict(
 
 
 def _coupons() -> CouponSchedule:
-    return CouponSchedule(events=[FixedCouponEvent(START, 0.04), FixedCouponEvent(STEP, 0.05)])
+    return CouponSchedule((CouponEvent(START, FixedCoupon(0.04)), CouponEvent(STEP, FixedCoupon(0.05))))
 
 
 def _balances() -> NotionalSchedule:
-    return NotionalSchedule(events=[NotionalEvent(STEP, 750_000)])
+    return NotionalSchedule((NotionalEvent(STEP, 750_000),))
 
 
 def _same_contract(expected: CommonInstrument, actual: Leg | CommonInstrument) -> None:
@@ -50,6 +54,12 @@ def _same_contract(expected: CommonInstrument, actual: Leg | CommonInstrument) -
     if isinstance(actual, Leg):
         actual = actual.to_common_instrument()
     assert actual.serialize() == expected.serialize()
+
+
+def _validated(leg: Leg) -> Leg:
+    """Time the complete validation a product would request before compilation."""
+    leg.validate()
+    return leg
 
 
 class TestLegConstruction(PerformanceTest):
@@ -77,7 +87,7 @@ class TestLegConstruction(PerformanceTest):
                 lambda principal=None: Leg(
                     **TERMS,
                     principal=principal or Principal(1e6),
-                    coupon=FloatingCoupon(INDEX, coupon_type=CouponType.GeometricAveraged, spread=0.001),
+                    coupon=FloatingCoupon(KEY, rate_kind=RateKind.Compounded, spread=0.001),
                     observation=ObservationConvention(reset_frequency=Frequency.Daily),
                 ),
             ),
@@ -103,7 +113,12 @@ class TestLegConstruction(PerformanceTest):
             (
                 "Dated coupons and balances",
                 lambda: CommonInstrument(
-                    **TERMS, notional=1e6, coupon_schedule=_coupons(), notional_schedule=_balances()
+                    **TERMS,
+                    notional=1e6,
+                    coupon_schedule=legacy.CouponSchedule(
+                        [legacy.FixedCouponEvent(START, 0.04), legacy.FixedCouponEvent(STEP, 0.05)]
+                    ),
+                    notional_schedule=legacy.NotionalSchedule([legacy.NotionalEvent(STEP, 750_000)]),
                 ),
                 lambda principal=None: Leg(
                     **TERMS, coupon=_coupons(), principal=principal or Principal(1e6, amortization=_balances())
@@ -116,6 +131,7 @@ class TestLegConstruction(PerformanceTest):
                 Benchmark(label, "CommonInstrument", baseline, reps=2_000, compare=_same_contract)
                 .add("Leg", composed)
                 .add("Leg, shared principal", lambda make=composed, p=shared: make(p))
+                .add("Leg + validation", lambda make=composed: _validated(make()))
                 .add("Leg + adapter", lambda make=composed: make().to_common_instrument())
             )
         suite.finish()

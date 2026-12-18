@@ -27,7 +27,7 @@ This plan distinguishes the **target library** described in the draft from the *
 | Area | Target starting point | Reference and gap to close |
 |---|---|---|
 | Dates | Calendars, day counts, terms and schedules available | Verify day counts and settlement independently before bonds (section 11) |
-| Contracts | Enums, coupon, Leg, serialization and validation started | The [Leg prototype](leg_prototype.md) still adapts to `CommonInstrument`. The [accepted design](leg_design.md) calls for native documents and direct compilation |
+| Contracts | Enums, coupon, Leg, serialization and validation started | The [Leg package](leg_prototype.md) now supports native documents. [Direct compilation](leg_design.md) is pending |
 | Market | Yield curve group and components available | [MarketContext](../packages/finance/src/quant_toolkit/finance/markets/context.py) already supports aliases and scenario copies. Protect the whole snapshot, including vols |
 | Vol | Existing surface work | [Vol surfaces and cubes](../packages/finance/src/quant_toolkit/finance/markets/vols/) supply a model for units, queries and node sensitivities |
 | Compilation and pricing | New contract path pending | [PricingProgram](pricing_architecture.md), NumPy and Numba already price flat contracts. Keep the numerical boundary through the Leg migration |
@@ -41,7 +41,7 @@ The main costs to remove are trade reconstruction on shocks, stored bumped curve
 
 Every later section applies these.
 
-1. **A contract holds no market data.** Instruments are frozen, validated when built, and serializable. They name curves and vol cubes by key.
+1. **A contract holds no market data.** Terms are frozen and serializable. Validate the assembled product before compilation. They name curves and vol cubes by key.
 2. **One owner per decision.** No field can disagree with another. A shorthand is a constructor argument, never a stored field beside the thing it implies.
 3. **A market never changes.** `with_curve`, `bump` and the rest return a new frozen market. Unchanged objects keep their identity. Declared graph edges determine which calculations depend on a change.
 4. **Compile once, reprice many.** Schedules, grids and array layouts are built at compile time. Repricing takes numbers in and gives numbers out.
@@ -132,7 +132,7 @@ fixed = Leg(
     payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360,
 )
 floating = fixed.replace(
-    coupon=FloatingCoupon("USD.SOFR.1D", coupon_type=CouponType.GeometricAveraged),
+    coupon=FloatingCoupon(CurveKey.projection("USD", "SOFR"), rate_kind=RateKind.Compounded),
     observation=ObservationConvention(reset_frequency=Frequency.Daily),
 )
 step_up = fixed.replace(coupon=CouponSchedule((
@@ -147,13 +147,13 @@ loan = fixed.replace(principal=Principal(
 swap = Swap(receive=fixed, pay=floating, funding="STDCSA")
 ```
 
-The sketch uses the proposed `CouponEvent(start_date, coupon)` and product constructor. The [prototype](../packages/finance/src/quant_toolkit/finance/instruments/leg.py) uses separate event classes. The factory resolves calendar, fixing and payment conventions before building a tradable swap.
+The [Leg package](../packages/finance/src/quant_toolkit/finance/instruments/leg/) implements `CouponEvent(start_date, coupon)`. The swap constructor is a proposal. Current products take adapted legs. The factory resolves calendar, fixing and payment conventions before building a tradable swap.
 
 ### 5.2 Rules
 
 1. **One stored shape.** Trader-style constructors (`Swap.fixed_float_swap(...)`) and inbound adapters resolve conventions. What is stored is always coupon, principal and observation. In the reference implementation's older flat contract, a standard dataclass replace of the rate left the flat field at 5% and the schedule the pricer read at 4%. The composed Leg cannot get into that state.
 2. **One coupon definition.** The same `FixedCoupon` or `FloatingCoupon` is used flat or inside a dated event, so there is one validation, one document and one lowering. How fixings combine (simple, averaged, compounded) and how margin is treated belong to `FloatingCoupon`. A schedule is a sequence of dated rules. It needs no `Custom` coupon type.
-3. **Frozen to the bottom.** Protect nested schedules, dates and terms before relying on a leg as a cache key. The reference prototype is only shallowly frozen. `replace` returns a revalidated copy.
+3. **Frozen to the bottom.** Protect nested schedules, dates and terms before relying on a leg as a cache key. Events and schedules are frozen. Treat shared dates and terms as read-only. Validate after the final edit.
 4. **Legs are unsigned.** The product applies pay or receive once.
 5. **Balance and settlement are separate.** An amortizing swap and a loan accrue on the same balances and differ only in `PrincipalExchange`.
 6. **Compounding and reset frequency are checked together.** They are one decision held in two objects. In the reference prototype a compounded coupon with the default observation compiled to 4 fixings over a year instead of 261.
@@ -177,13 +177,13 @@ For a receiving leg with four periods, accrue coupons on 100, 75, 50 and 25. Eve
 
 | Where | Checks |
 |---|---|
-| Component construction | Finite rates, cap not below floor, index named, positive terms |
-| Leg construction | Ordered events cover the leg, one projection index, valid reset cadence, amortization window within the leg, principal no faster than coupons |
-| Product construction | Valid leg pairing, currency, direction, funding convention and exercise terms |
+| Component validation | Finite rates, ordered bounds, projection `CurveKey`, positive terms |
+| Leg validation | Ordered events cover the leg, one projection index, valid reset cadence, amortization window within the leg, principal no faster than coupons |
+| Product validation | Valid leg pairing, currency, direction, funding convention and exercise terms |
 | Compile | Applicable event dates and principal changes align with generated accrual boundaries. An earlier event can already govern the first period |
 | Market binding | Curves exist, past resets have fixings, the vol cube's units match the option model |
 
-Use `Validatable` on construction and replacement. A future base-to-derived walk over the method resolution order should run each class-local rule once. Preserve cooperative `super()` validation until that change is tested against diamonds and nested failures. Keep checks that require a generated schedule or a market at their respective boundaries. The kernel receives validated inputs.
+Defer checks during component construction and replacement. A product can call `result.validate_child("pay_leg", self.pay_leg)` and repeat for the receive leg inside `_validate_impl`. The outer `validate()` raises once with all failures. `validate(raise_on=set())` returns the report without raising. Guard only comparisons that require unavailable fields. A future base-to-derived walk over the method resolution order should run each class-local rule once. Preserve cooperative `super()` validation until that change is tested against diamonds and nested failures. Keep checks that require a generated schedule or a market at their respective boundaries. The kernel receives validated inputs.
 
 ### 5.4 Serialization
 

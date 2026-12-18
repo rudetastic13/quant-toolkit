@@ -15,7 +15,6 @@ from quant_toolkit.common.testing import UnitTest
 
 
 class TestValidationMessage(UnitTest):
-
     def test_str_format(self):
         msg = ValidationMessage(ValidationType.ValidationFailure, "bad value")
         self.assertEqual(str(msg), "[ValidationFailure] bad value")
@@ -27,7 +26,6 @@ class TestValidationMessage(UnitTest):
 
 
 class TestValidationResult(UnitTest):
-
     def test_empty_result(self):
         result = ValidationResult()
         self.assertEqual(len(result), 0)
@@ -105,7 +103,6 @@ class TestValidationResult(UnitTest):
 
 
 class TestValidationException(UnitTest):
-
     def test_exception_message_format(self):
         result = ValidationResult()
         result.add_failure("f1")
@@ -134,7 +131,6 @@ class TestValidationException(UnitTest):
 
 
 class TestCommonObject(UnitTest):
-
     def test_is_validatable_instance(self):
         obj = CommonObject()
         self.assertIsInstance(obj, Validatable)
@@ -147,6 +143,28 @@ class TestCommonObject(UnitTest):
         obj = CommonObject()
         result = obj.validate()
         self.assertFalse(result)
+
+    def test_nested_validation_preserves_severity_and_parent_policy(self):
+        class Child(CommonObject):
+            def _validate_impl(self) -> ValidationResult:
+                result = super()._validate_impl()
+                result.add_warning("review")
+                result.add_failure("missing")
+                return result
+
+        class Parent(CommonObject):
+            def _validate_impl(self) -> ValidationResult:
+                result = super()._validate_impl()
+                result.validate_child("terms", Child())
+                return result
+
+        result = Parent().validate(raise_on=set())
+        self.assertEqual(result.failures[0].path, "terms")
+        self.assertEqual(result.warnings[0].message, "review")
+        with self.assertRaisesRegex(ValidationException, "terms: review") as exc:
+            Parent().validate(raise_on={ValidationType.ValidationWarning})
+        self.assertEqual(exc.exception.triggering_messages, result.warnings)
+        self.assertEqual(exc.exception.result, result)
 
     def test_validate_raises_on_failure(self):
         @dataclass

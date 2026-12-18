@@ -1,0 +1,11 @@
+{
+  "__type__": "FloatingCoupon",
+  "__version__": 1,
+  "rate_index": "USD.SOFR.1D",
+  "rate_kind": "Compounded",
+  "spread": 0.001,
+  "index_floor": null,
+  "floor": null,
+  "cap": null,
+  "margin_treatment": "Inclusive"
+}

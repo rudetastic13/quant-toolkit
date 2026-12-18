@@ -15,9 +15,11 @@ class ValidationType(IntEnum):
 class ValidationMessage:
     validation_type: ValidationType
     message: str
+    path: str = ""
 
     def __str__(self) -> str:
-        return f"[{self.validation_type.name}] {self.message}"
+        location = f"{self.path}: " if self.path else ""
+        return f"[{self.validation_type.name}] {location}{self.message}"
 
 
 @dataclass(slots=True)
@@ -65,6 +67,21 @@ class ValidationResult:
 
     def add_conformance(self, message: str) -> None:
         self.add(ValidationType.DataConformance, message)
+
+    def validate_child(self, path: str, child: Validatable) -> None:
+        """Collect a child's messages under a field path without raising.
+
+        Parameters
+        ----------
+        path : str
+            Field name or indexed path relative to this parent, e.g. "events[0]".
+        child : Validatable
+            Component to validate. Only the outer caller decides which messages raise.
+        """
+        result = child._validate_impl()
+        for message in result.messages:
+            location = f"{path}.{message.path}" if message.path else path
+            self.messages.append(ValidationMessage(message.validation_type, message.message, location))
 
     def __add__(self, other: ValidationResult) -> ValidationResult:
         return ValidationResult(messages=self.messages + other.messages)
@@ -126,11 +143,12 @@ class Validatable:
         Raises:
             ValidationException: When any message in the result matches a type in ``raise_on``.
         """
+        result = self._validate_impl()
+        if not result.messages:
+            return result
+
         if raise_on is None:
             raise_on = {ValidationType.ValidationFailure}
-
-        result = self._validate_impl()
-
         if raise_on and any(m.validation_type in raise_on for m in result.messages):
             raise ValidationException(result, raise_on)
 

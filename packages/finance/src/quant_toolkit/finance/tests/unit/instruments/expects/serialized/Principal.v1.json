@@ -1,0 +1,18 @@
+{
+  "__type__": "Principal",
+  "__version__": 1,
+  "notional": 1000000.0,
+  "amortization": {
+    "__type__": "leg.NotionalSchedule",
+    "__version__": 1,
+    "events": [
+      {
+        "__type__": "leg.NotionalEvent",
+        "__version__": 1,
+        "start_date": "2028-06-01",
+        "notional": 750000
+      }
+    ]
+  },
+  "exchange": "Final"
+}
