@@ -6,7 +6,7 @@ from quant_toolkit.finance.pricing.kernels.inputs import (
     NO_FLOOR,
     NO_CURVE,
 )
-from quant_toolkit.finance.pricing.kernels.compiler import LegSpec, compile_portfolio
+from quant_toolkit.finance.pricing.kernels.compiler import CouponTerms, LegSpec, compile_portfolio
 
 __all__ = [
     "KernelInputs",
@@ -14,6 +14,7 @@ __all__ = [
     "NO_CAP",
     "NO_FLOOR",
     "NO_CURVE",
+    "CouponTerms",
     "LegSpec",
     "compile_portfolio",
 ]

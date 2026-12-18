@@ -6,9 +6,9 @@ arbitrary piecewise coupons (fixed -> float -> fixed step-ups, N switches) free:
 is just a change in the ``rate_kind``/``fixed_rate`` column, and the reprice groups flows
 by ``rate_kind`` (a handful of vectorized kernel calls regardless of population size).
 
-This is the *lowered* form: ``CouponEvent``/``CouponSchedule`` remains the authored,
-symbolic source of truth on the instrument; the compiler lowers it into these columns
-(one-way, source -> IR), so there is no second source of truth (and no ``RateSpec``).
+This is the *lowered* form: the coupon rule or dated ``CouponSchedule`` remains the authored,
+symbolic source of truth on the leg; ``leg_spec`` resolves it per period and the compiler
+assembles these columns (one-way, source -> IR), so there is no second source of truth.
 
 Sentinels (branchless shaping): ``cap = +inf`` means uncapped, ``floor``/``index_floor =
 -inf`` means none, ``proj_curve = -1`` means no projection curve (fixed legs).

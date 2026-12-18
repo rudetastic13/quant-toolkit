@@ -1,6 +1,6 @@
 # Composed legs and the migration from CommonInstrument
 
-**Contracts implemented. Direct compilation and product migration pending.** Replace `CommonInstrument` with `Leg` as the contract
+**Contracts and direct compilation implemented. Product migration pending.** Replace `CommonInstrument` with `Leg` as the contract
 used by product builders. Keep the familiar product constructors and the numerical interface
 from `LegSpec` through `KernelInputs`. The [contract guide](leg_prototype.md) demonstrates construction,
 editing, fees and timings. The [current pricing architecture](pricing_architecture.md) still uses
@@ -37,7 +37,7 @@ flowchart LR
     Terms[Amortization rule or dated balances] --> Principal
     Exchange[Exchange instructions] --> Principal
     Obs[Observation convention] --> Leg
-    Leg -->|Target compilation path| LegSpec --> KernelInputs --> Engines
+    Leg -->|leg_spec| LegSpec --> KernelInputs --> Engines
     Payment[Known fee or premium] --> Discount[Discount by currency and funding ID]
 ```
 
@@ -108,12 +108,15 @@ cash. An exercise-contingent fee belongs in the exercise decision until the obli
 1. **Define the contracts.** Separate reusable coupon, principal and observation terms from the
    `Leg` container. Unify dated and undated coupon definitions. Keep financial calculations
    independently testable. Set up native serialization for the new components.
-2. **Compile directly.** Update [leg_spec](../packages/finance/src/quant_toolkit/finance/pricing/pricers/legs.py)
-   and [notional_profile](../packages/finance/src/quant_toolkit/finance/instruments/schedules/amortization.py)
-   to consume composed terms. Resolve payment and observation grids, coupon assignments, static
-   balances and exchange instructions once. Keep the existing numerical engines. Compare old
-   and new compiled columns, cashflows, PV and risk before switching callers. Measure construction
-   **through compilation** because the temporary adapter currently builds two contracts.
+2. **Compile directly (complete).** [leg_spec](../packages/finance/src/quant_toolkit/finance/pricing/pricers/legs.py)
+   lowers a `Leg` without the adapter. It resolves payment and observation grids, the governing coupon
+   per period as numeric `CouponTerms`, static balances through the shared
+   [balance functions](../packages/finance/src/quant_toolkit/finance/instruments/schedules/amortization.py)
+   and principal flows into `LegSpec`. `compile_portfolio` only assembles portfolio arrays. Dated
+   coupon and balance events must start a generated accrual period, and anchors roll with the
+   accrual boundaries. The engines are unchanged. Every existing leg shape compiles to identical
+   columns on both paths, apart from the anchor roll under `Preceding` noted in the
+   [work plan](pricing_backlog.md).
 3. **Switch products and remove the old path.** Keep the existing product factory signatures.
    Update direct leg access, `join_legs`, examples and exports. Remove the flat constructor,
    `CouponType.Custom`, special replacement logic and `to_common_instrument()` when the last
