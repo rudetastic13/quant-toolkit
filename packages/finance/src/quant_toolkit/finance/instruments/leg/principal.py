@@ -4,6 +4,7 @@ from dataclasses import KW_ONLY, dataclass
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
+from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
 from ._validation import finite_amount
 from .amortization import Amortization
@@ -39,14 +40,17 @@ class Principal(CommonObject):
     amortization: Amortization | NotionalSchedule = Amortization()
     exchange: PrincipalExchange = PrincipalExchange.Unused
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validation_components(self) -> dict[str, object]:
+        return {"amortization": self.amortization}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not finite_amount(self.notional) or self.notional < 0:
-            result.add_failure("notional must be finite and nonnegative")
+            result.add_failure(
+                "notional must be finite and nonnegative", path="notional", category=Category.InvalidPrincipal
+            )
         if not isinstance(self.exchange, PrincipalExchange):
-            result.add_failure("expected a PrincipalExchange")
+            result.add_failure("expected a PrincipalExchange", path="exchange", category=Category.InvalidPrincipal)
         if not isinstance(self.amortization, (Amortization, NotionalSchedule)):
-            result.add_failure("expected an Amortization or NotionalSchedule")
-        else:
-            result.validate_child("amortization", self.amortization)
-        return result
+            result.add_failure(
+                "expected an Amortization or NotionalSchedule", path="amortization", category=Category.InvalidPrincipal
+            )

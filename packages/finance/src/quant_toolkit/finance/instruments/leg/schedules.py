@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.dates import Date
+from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
 from ._validation import finite_amount
 from .coupon import Coupon
@@ -17,15 +18,16 @@ class CouponEvent(CommonObject):
     start_date: Date
     coupon: Coupon
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validation_components(self) -> dict[str, object]:
+        return {"coupon": self.coupon}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not isinstance(self.start_date, Date):
-            result.add_failure("coupon start_date must be a Date")
+            result.add_failure("coupon start_date must be a Date", path="start_date", category=Category.InvalidSchedule)
         if not isinstance(self.coupon, Coupon):
-            result.add_failure("expected a FixedCoupon or FloatingCoupon")
-        else:
-            result.validate_child("coupon", self.coupon)
-        return result
+            result.add_failure(
+                "expected a FixedCoupon or FloatingCoupon", path="coupon", category=Category.InvalidCoupon
+            )
 
 
 @serializable("leg.NotionalEvent")
@@ -36,13 +38,15 @@ class NotionalEvent(CommonObject):
     start_date: Date
     notional: float
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not isinstance(self.start_date, Date):
-            result.add_failure("notional start_date must be a Date")
+            result.add_failure(
+                "notional start_date must be a Date", path="start_date", category=Category.InvalidSchedule
+            )
         if not finite_amount(self.notional) or self.notional < 0:
-            result.add_failure("scheduled balance must be finite and nonnegative")
-        return result
+            result.add_failure(
+                "scheduled balance must be finite and nonnegative", path="notional", category=Category.InvalidPrincipal
+            )
 
 
 def _check_events(
@@ -52,20 +56,28 @@ def _check_events(
 ) -> None:
     """Check the authored order without sorting away duplicate or inverted dates."""
     if not isinstance(events, tuple) or not events:
-        result.add_failure(f"expected a nonempty tuple of {event_type.__name__} objects")
+        result.add_failure(
+            f"expected a nonempty tuple of {event_type.__name__} objects",
+            path="events",
+            category=Category.InvalidSchedule,
+        )
         if not isinstance(events, list):
             return
     previous = None
     for index, event in enumerate(events):
-        path = f"events[{index}]"
         if not isinstance(event, event_type):
-            result.add_failure(f"{path} must be a {event_type.__name__}")
+            result.add_failure(
+                f"expected a {event_type.__name__}", path=f"events[{index}]", category=Category.InvalidSchedule
+            )
             continue
-        result.validate_child(path, event)
         if not isinstance(event.start_date, Date):
             continue
         if previous is not None and event.start_date <= previous:
-            result.add_failure(f"{path} dates must be strictly increasing")
+            result.add_failure(
+                "event dates must be strictly increasing",
+                path=f"events[{index}].start_date",
+                category=Category.InvalidSchedule,
+            )
         previous = event.start_date
 
 
@@ -76,10 +88,11 @@ class CouponSchedule(CommonObject):
 
     events: tuple[CouponEvent, ...]
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validation_components(self) -> dict[str, object]:
+        return {"events": self.events}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
         _check_events(result, self.events, CouponEvent)
-        return result
 
 
 @serializable("leg.NotionalSchedule")
@@ -89,7 +102,8 @@ class NotionalSchedule(CommonObject):
 
     events: tuple[NotionalEvent, ...]
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validation_components(self) -> dict[str, object]:
+        return {"events": self.events}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
         _check_events(result, self.events, NotionalEvent)
-        return result

@@ -1,8 +1,8 @@
 # `quant_toolkit.common.object`: `Serializable`, `CommonObject`, versioned documents
 
 `Serializable` turns a dataclass into a JSON document and back. `CommonObject` is `Serializable`
-plus `Validatable` (structured `_validate_impl` → `ValidationResult`), and is the base for domain
-objects that are both saved and checked on construction (`CommonInstrument`).
+plus [`Validatable`](../../../../../../docs/validation_design.md). Domain objects choose when to call
+`validate()`. Use `validate(None)` to collect every finding without raising.
 
 ```python
 from dataclasses import dataclass
@@ -139,4 +139,4 @@ scalars whose text form is unambiguous.
   identity, so they need a memo-based document with references; that is designed and not built.
 - Forward compatibility beyond additive change. Old code reading a newer document refuses.
 - Schema inference or validation beyond what the type hints and the class's own `__post_init__`
-  and `_validate_impl` do on construction.
+  enforce on construction. Validate deferred terms explicitly after loading.

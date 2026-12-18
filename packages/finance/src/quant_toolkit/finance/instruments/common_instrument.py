@@ -18,7 +18,6 @@ from quant_toolkit.finance.instruments.schedules.observation import LookbackStyl
 from .enums import AmortizationType, CouponType, PrincipalExchange
 
 
-
 @serializable("CommonInstrument")
 @dataclass(kw_only=True)
 class CommonInstrument(CommonObject):
@@ -68,8 +67,8 @@ class CommonInstrument(CommonObject):
     # balance info: what is outstanding, and whether principal actually changes hands
     principal_exchange: PrincipalExchange = field(default=PrincipalExchange.Unused)
     amortization: AmortizationType = field(default=AmortizationType.Bullet)
-    amort_start: Date | None = field(default=None)       # interest-only before it; default effective
-    amort_end: Date | None = field(default=None)         # the balloon date; default maturity, may precede it
+    amort_start: Date | None = field(default=None)  # interest-only before it; default effective
+    amort_end: Date | None = field(default=None)  # the balloon date; default maturity, may precede it
     amortization_term: Term | None = field(default=None)  # solve horizon from amort_start; default to amort_end
     principal_frequency: Frequency | None = field(default=None)  # coupon frequency or a slower multiple
     notional_schedule: NotionalSchedule | None = field(default=None)  # supplying one means Custom
@@ -145,39 +144,50 @@ class CommonInstrument(CommonObject):
             changes.setdefault("coupon_schedule", None)
         return replace(self, **changes)
 
-    def _validate_impl(self) -> ValidationResult:
-        result = ValidationResult()
-        if self.maturity <= self.effective:
+    def _validate_impl(self, result: ValidationResult) -> None:
+        has_start = isinstance(self.effective, Date)
+        has_end = isinstance(self.maturity, Date)
+        if not has_start:
+            result.add_failure("effective must be a Date", path="effective")
+        if not has_end:
+            result.add_failure("maturity must be a Date", path="maturity")
+        if has_start and has_end and self.maturity <= self.effective:
             result.add_failure(
-                f"maturity ({self.maturity}) must be after effective ({self.effective})"
+                f"maturity ({self.maturity}) must be after effective ({self.effective})", path="maturity"
             )
         if self.notional < 0:
             result.add_warning(
                 "notional is negative; pay/receive direction is set at the product level "
-                "(negative notional = pay), so legs should carry a positive notional"
+                "(negative notional = pay), so legs should carry a positive notional",
+                path="notional",
             )
         if not self.coupon_schedule.events:
-            result.add_failure("coupon_schedule has no events")
+            result.add_failure("coupon_schedule has no events", path="coupon_schedule.events")
         if self.is_floating and not self.rate_index:
             floating = ", ".join(ct.name for ct in self.coupon_schedule.coupon_types if ct.is_floating)
-            result.add_failure(f"floating coupon ({floating}) requires a rate_index")
+            result.add_failure(f"floating coupon ({floating}) requires a rate_index", path="rate_index")
         if self.cap is not None and self.floor is not None and self.cap < self.floor:
-            result.add_failure(f"cap ({self.cap}) is below floor ({self.floor})")
+            result.add_failure(f"cap ({self.cap}) is below floor ({self.floor})", path="cap")
         start = self.amort_start or self.effective
         end = self.amort_end or self.maturity
-        if not self.effective <= start < end <= self.maturity:
+        if has_start and has_end and not self.effective <= start < end <= self.maturity:
             result.add_failure(
-                f"amortisation window [{start}, {end}] must lie within [effective {self.effective}, maturity {self.maturity}]"
+                f"amortisation window [{start}, {end}] must lie within [effective {self.effective}, maturity {self.maturity}]",
+                path="amortization",
             )
         if self.amortization_term is not None and int(self.amortization_term.term_length) <= 0:
-            result.add_failure(f"amortization_term must be positive, got {self.amortization_term}")
+            result.add_failure(
+                f"amortization_term must be positive, got {self.amortization_term}", path="amortization_term"
+            )
         if self.principal_frequency is not None and self.principal_frequency < self.payment_frequency:
             result.add_failure(
                 f"principal_frequency {self.principal_frequency.name} is faster than payment_frequency "
-                f"{self.payment_frequency.name}; principal may be paid at the coupon frequency or slower"
+                f"{self.payment_frequency.name}; principal may be paid at the coupon frequency or slower",
+                path="principal_frequency",
             )
         if not self.amortization.is_generated and any(
             v is not None for v in (self.amort_start, self.amort_end, self.amortization_term, self.principal_frequency)
         ):
-            result.add_warning(f"amortisation window fields are ignored for {self.amortization.name}")
-        return result
+            result.add_warning(
+                f"amortisation window fields are ignored for {self.amortization.name}", path="amortization"
+            )

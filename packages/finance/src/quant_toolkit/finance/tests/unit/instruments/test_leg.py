@@ -24,7 +24,7 @@ from quant_toolkit.finance.instruments.leg import (
     NotionalSchedule,
 )
 from quant_toolkit.finance.instruments.schedules import FixedCouponEvent
-from quant_toolkit.finance.instruments.enums import MarginTreatment
+from quant_toolkit.finance.instruments.enums import InstrumentValidationType, MarginTreatment
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.kernels import compile_portfolio
@@ -241,23 +241,42 @@ class TestLeg(UnitTest):
             principal=Principal(-1, amortization=NotionalSchedule((NotionalEvent(STEP, -2),))),
             observation=ObservationConvention(reset_frequency="Daily"),
         )
-        result = invalid.validate(raise_on=set())
+        result = invalid.validate(None)
         self.assertCountEqual(
             [error.path for error in result.failures],
             [
-                "coupon.events[0].coupon",
-                "coupon.events[1].coupon",
-                "principal",
-                "principal.amortization.events[0]",
-                "observation",
+                "coupon.events[0].coupon.rate",
+                "coupon.events[1].coupon.rate_index",
+                "principal.notional",
+                "principal.amortization.events[0].notional",
+                "observation.reset_frequency",
             ],
+        )
+        projections = result.by_category(InstrumentValidationType.InvalidProjection)
+        self.assertEqual(
+            [issue.path for issue in projections], ["coupon.events[1].coupon.rate_index", "observation.reset_frequency"]
         )
         with self.assertRaises(ValidationException) as exc:
             invalid.to_common_instrument()
         self.assertEqual(exc.exception.result, result)
         repaired = invalid.replace(coupon=FloatingCoupon(KEY), principal=Principal(1e6))
-        self.assertTrue(repaired.validate(raise_on=set()).has_failures)
+        self.assertTrue(repaired.validate(None).has_failures)
         self.assertFalse(replace(repaired, observation=ObservationConvention()).validate())
+
+    def test_currency_and_index_errors_identify_the_affected_event(self):
+        events = (
+            CouponEvent(START, FloatingCoupon(CurveKey.projection("GBP", "SONIA"))),
+            CouponEvent(STEP, FloatingCoupon(KEY)),
+        )
+        leg = Leg(**TERMS, principal=Principal(1e6), coupon=CouponSchedule(events))
+        issues = leg.validate(None).by_category(InstrumentValidationType.InvalidProjection)
+        self.assertEqual(
+            [issue.path for issue in issues],
+            [
+                "coupon.events[0].coupon.rate_index",
+                "coupon.events[1].coupon.rate_index",
+            ],
+        )
 
     def test_missing_dates_do_not_mask_independent_failures(self):
         leg = Leg(
@@ -277,7 +296,7 @@ class TestLeg(UnitTest):
             ),
             coupon=FloatingCoupon(KEY, rate_kind=RateKind.Compounded, spread=np.nan),
         )
-        errors = leg.validate(raise_on=set()).failures
+        errors = leg.validate(None).failures
         self.assertCountEqual(
             [error.message for error in errors],
             [
@@ -307,7 +326,7 @@ class TestLeg(UnitTest):
             (dict(maturity=None), "cover the effective date"),
         ):
             with self.subTest(changes=changes):
-                errors = leg.replace(**changes).validate(raise_on=set()).failures
+                errors = leg.replace(**changes).validate(None).failures
                 self.assertEqual(len(errors), 3)
                 self.assertTrue(any(message in error.message for error in errors))
 

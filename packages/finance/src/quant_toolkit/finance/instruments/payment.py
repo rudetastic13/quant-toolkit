@@ -39,12 +39,11 @@ class Payment(Validatable):
     def __post_init__(self) -> None:
         self.validate()
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not isinstance(self.payment_date, Date):
-            result.add_failure("payment_date must be a Date")
+            result.add_failure("payment_date must be a Date", path="payment_date")
         if self.amount is None or not isfinite(self.amount):
-            result.add_failure("payment amount must be finite")
+            result.add_failure("payment amount must be finite", path="amount")
         if not isinstance(self.currency, str) or not isinstance(self.funding_id, str):
             result.add_failure("currency and funding_id must be strings")
         else:
@@ -52,7 +51,6 @@ class Payment(Validatable):
                 funding_curve_name(self.currency, self.funding_id)
             except ValueError as error:
                 result.add_failure(str(error))
-        return result
 
     @property
     def discount_curve(self) -> str:

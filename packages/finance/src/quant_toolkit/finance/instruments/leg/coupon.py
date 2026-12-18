@@ -6,6 +6,7 @@ from typing import ClassVar
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.instruments.enums import MarginTreatment, RateKind
+from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
 from ._validation import finite_amount
 
@@ -24,11 +25,9 @@ class FixedCoupon(CommonObject):
     rate: float
     rate_kind: ClassVar[RateKind] = RateKind.Fixed
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not finite_amount(self.rate):
-            result.add_failure("fixed rate must be finite")
-        return result
+            result.add_failure("fixed rate must be finite", path="rate", category=Category.InvalidCoupon)
 
 
 @serializable("FloatingCoupon")
@@ -59,25 +58,31 @@ class FloatingCoupon(CommonObject):
     cap: float | None = None
     margin_treatment: MarginTreatment = MarginTreatment.Inclusive
 
-    def _validate_impl(self) -> ValidationResult:
-        result = super()._validate_impl()
+    def _validate_impl(self, result: ValidationResult) -> None:
         if not isinstance(self.rate_index, CurveKey) or not self.rate_index.is_projection:
-            result.add_failure("rate_index must be a projection CurveKey")
+            result.add_failure(
+                "rate_index must be a projection CurveKey", path="rate_index", category=Category.InvalidProjection
+            )
         if not isinstance(self.rate_kind, RateKind) or not self.rate_kind.is_floating:
-            result.add_failure("rate_kind must be Float, Compounded or Averaged")
+            result.add_failure(
+                "rate_kind must be Float, Compounded or Averaged", path="rate_kind", category=Category.InvalidCoupon
+            )
         if not isinstance(self.margin_treatment, MarginTreatment):
-            result.add_failure("expected a MarginTreatment")
+            result.add_failure("expected a MarginTreatment", path="margin_treatment", category=Category.InvalidCoupon)
         elif self.rate_kind is RateKind.Float and self.margin_treatment is not MarginTreatment.Inclusive:
-            result.add_failure("exclusive margin treatment requires multiple observations")
+            result.add_failure(
+                "exclusive margin treatment requires multiple observations",
+                path="margin_treatment",
+                category=Category.InvalidCoupon,
+            )
         if not finite_amount(self.spread):
-            result.add_failure("spread must be finite")
+            result.add_failure("spread must be finite", path="spread", category=Category.InvalidCoupon)
         for name in ("index_floor", "floor", "cap"):
             bound = getattr(self, name)
             if bound is not None and not finite_amount(bound):
-                result.add_failure(f"{name} must be finite")
+                result.add_failure(f"{name} must be finite", path=name, category=Category.InvalidCoupon)
         if finite_amount(self.cap) and finite_amount(self.floor) and self.cap < self.floor:
-            result.add_failure("cap is below floor")
-        return result
+            result.add_failure("cap is below floor", path="cap", category=Category.InvalidCoupon)
 
 
 Coupon = FixedCoupon | FloatingCoupon
