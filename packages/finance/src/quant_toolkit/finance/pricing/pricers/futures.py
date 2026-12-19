@@ -9,6 +9,7 @@ import numpy as np
 from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.priceable import pricer_registry
 from quant_toolkit.finance.instruments.resolution.futures import SofrFuture
+from quant_toolkit.finance.products import stir
 from quant_toolkit.finance.pricing.engines import select_backend
 from quant_toolkit.finance.instruments.resolution.resolver import curve_name, funding_curve_name
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
@@ -175,6 +176,7 @@ def _gamma_ladder(program, market, context):
     return gamma_ladder_from(program, program.program.inputs, market, context)
 
 
+@register_with(pricer_registry, stir.SofrFuture, overwrite=True)
 @register_with(pricer_registry, SofrFuture, overwrite=True)
 class FuturesPricer:
     # Numpy is the always-available reference (numba is optional); pass Backend.Numba for

@@ -2,9 +2,55 @@
   "__type__": "Swaption",
   "__version__": 1,
   "underlying": {
-    "__type__": "Swap",
+    "__type__": "FixedFloatSwap",
     "__version__": 1,
-    "receive_leg": {
+    "fixed_leg": {
+      "__type__": "Leg",
+      "__version__": 1,
+      "effective": "2027-06-03",
+      "maturity": "2032-06-03",
+      "currency": "USD",
+      "principal": {
+        "__type__": "Principal",
+        "__version__": 1,
+        "notional": 1000000.0,
+        "amortization": {
+          "__type__": "Amortization",
+          "__version__": 1,
+          "method": "Bullet",
+          "start": null,
+          "end": null,
+          "term": null,
+          "frequency": null
+        },
+        "exchange": "Unused"
+      },
+      "payment_frequency": "Annually",
+      "day_count_method": "Actual360",
+      "coupon": {
+        "__type__": "FixedCoupon",
+        "__version__": 1,
+        "rate": 0.04
+      },
+      "observation": {
+        "__type__": "ObservationConvention",
+        "__version__": 1,
+        "reset_frequency": null,
+        "fixing_type": "Arrears",
+        "calendar": null,
+        "lookback": null,
+        "lockout": null,
+        "lookback_style": null
+      },
+      "business_day_convention": "ModifiedFollowing",
+      "roll_convention": "Empty",
+      "direction": "Forward",
+      "pay_calendar": "no_holidays",
+      "payment_delay": null,
+      "first_regular_accrual_date": null,
+      "last_regular_accrual_date": null
+    },
+    "floating_leg": {
       "__type__": "Leg",
       "__version__": 1,
       "effective": "2027-06-03",
@@ -56,54 +102,7 @@
       "first_regular_accrual_date": null,
       "last_regular_accrual_date": null
     },
-    "pay_leg": {
-      "__type__": "Leg",
-      "__version__": 1,
-      "effective": "2027-06-03",
-      "maturity": "2032-06-03",
-      "currency": "USD",
-      "principal": {
-        "__type__": "Principal",
-        "__version__": 1,
-        "notional": 1000000.0,
-        "amortization": {
-          "__type__": "Amortization",
-          "__version__": 1,
-          "method": "Bullet",
-          "start": null,
-          "end": null,
-          "term": null,
-          "frequency": null
-        },
-        "exchange": "Unused"
-      },
-      "payment_frequency": "Annually",
-      "day_count_method": "Actual360",
-      "coupon": {
-        "__type__": "FixedCoupon",
-        "__version__": 1,
-        "rate": 0.04
-      },
-      "observation": {
-        "__type__": "ObservationConvention",
-        "__version__": 1,
-        "reset_frequency": null,
-        "fixing_type": "Arrears",
-        "calendar": null,
-        "lookback": null,
-        "lockout": null,
-        "lookback_style": null
-      },
-      "business_day_convention": "ModifiedFollowing",
-      "roll_convention": "Empty",
-      "direction": "Forward",
-      "pay_calendar": "no_holidays",
-      "payment_delay": null,
-      "first_regular_accrual_date": null,
-      "last_regular_accrual_date": null
-    },
-    "currency": "USD",
-    "index_name": "USD.SOFR.1D",
+    "receive_fixed": false,
     "funding_id": "STDCSA"
   },
   "expiry": "2027-06-01",

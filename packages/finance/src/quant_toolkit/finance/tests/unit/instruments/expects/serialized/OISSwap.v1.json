@@ -1,0 +1,104 @@
+{
+  "__type__": "OISSwap",
+  "__version__": 1,
+  "fixed_leg": {
+    "__type__": "Leg",
+    "__version__": 1,
+    "effective": "2026-06-03",
+    "maturity": "2031-06-03",
+    "currency": "USD",
+    "principal": {
+      "__type__": "Principal",
+      "__version__": 1,
+      "notional": 1000000.0,
+      "amortization": {
+        "__type__": "Amortization",
+        "__version__": 1,
+        "method": "Bullet",
+        "start": null,
+        "end": null,
+        "term": null,
+        "frequency": null
+      },
+      "exchange": "Unused"
+    },
+    "payment_frequency": "Annually",
+    "day_count_method": "Actual360",
+    "coupon": {
+      "__type__": "FixedCoupon",
+      "__version__": 1,
+      "rate": 0.04
+    },
+    "observation": {
+      "__type__": "ObservationConvention",
+      "__version__": 1,
+      "reset_frequency": null,
+      "fixing_type": "Arrears",
+      "calendar": null,
+      "lookback": null,
+      "lockout": null,
+      "lookback_style": null
+    },
+    "business_day_convention": "ModifiedFollowing",
+    "roll_convention": "Empty",
+    "direction": "Forward",
+    "pay_calendar": "no_holidays",
+    "payment_delay": null,
+    "first_regular_accrual_date": null,
+    "last_regular_accrual_date": null
+  },
+  "floating_leg": {
+    "__type__": "Leg",
+    "__version__": 1,
+    "effective": "2026-06-03",
+    "maturity": "2031-06-03",
+    "currency": "USD",
+    "principal": {
+      "__type__": "Principal",
+      "__version__": 1,
+      "notional": 1000000.0,
+      "amortization": {
+        "__type__": "Amortization",
+        "__version__": 1,
+        "method": "Bullet",
+        "start": null,
+        "end": null,
+        "term": null,
+        "frequency": null
+      },
+      "exchange": "Unused"
+    },
+    "payment_frequency": "Annually",
+    "day_count_method": "Actual360",
+    "coupon": {
+      "__type__": "FloatingCoupon",
+      "__version__": 1,
+      "rate_index": "USD.SOFR.1D",
+      "rate_kind": "Compounded",
+      "spread": 0.0,
+      "index_floor": null,
+      "floor": null,
+      "cap": null,
+      "margin_treatment": "Inclusive"
+    },
+    "observation": {
+      "__type__": "ObservationConvention",
+      "__version__": 1,
+      "reset_frequency": "Daily",
+      "fixing_type": "Arrears",
+      "calendar": "no_holidays",
+      "lookback": null,
+      "lockout": null,
+      "lookback_style": null
+    },
+    "business_day_convention": "ModifiedFollowing",
+    "roll_convention": "Empty",
+    "direction": "Forward",
+    "pay_calendar": "no_holidays",
+    "payment_delay": null,
+    "first_regular_accrual_date": null,
+    "last_regular_accrual_date": null
+  },
+  "receive_fixed": false,
+  "funding_id": "STDCSA"
+}

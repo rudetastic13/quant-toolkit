@@ -85,7 +85,7 @@ def _reference_period(contract: str, year: int, month: int) -> tuple[Date, Date,
     raise ValueError("supported SOFR futures are 'SR1' and 'SR3'")
 
 
-@serializable("SofrFuture")
+@serializable("legacy.SofrFuture")  # retired once products.stir replaces it
 @dataclass(frozen=True, kw_only=True)
 class SofrFuture(Priceable):
     """Resolved SR1/SR3 future, independent of curves and market state.

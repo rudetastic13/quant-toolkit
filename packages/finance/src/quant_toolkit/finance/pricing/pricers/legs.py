@@ -26,6 +26,7 @@ from quant_toolkit.finance.instruments.leg.coupon import Coupon
 from quant_toolkit.finance.instruments.priceable import pricer_registry
 from quant_toolkit.finance.instruments.resolution.builders import Deposit, Fra, Swap
 from quant_toolkit.finance.instruments.resolution.resolver import curve_name, funding_curve_name
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.instruments.schedules.amortization import (
     dated_balances,
     generated_balances,
@@ -215,6 +216,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
     )
 
 
+@register_with(pricer_registry, FixedFloatSwap, overwrite=True)
 @register_with(pricer_registry, Swap, overwrite=True)
 @register_with(pricer_registry, Deposit, overwrite=True)
 @register_with(pricer_registry, Fra, overwrite=True)

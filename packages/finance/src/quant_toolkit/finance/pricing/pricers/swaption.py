@@ -11,6 +11,8 @@ from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.priceable import compile_instruments, pricer_registry
 from quant_toolkit.finance.instruments.resolution.swaption import Swaption
+from quant_toolkit.finance.products import iro
+from quant_toolkit.finance.products.vir import FixedFloatSwap
 from quant_toolkit.finance.instruments.resolution.resolver import curve_name
 from quant_toolkit.finance.markets.vols import VolUnits
 from quant_toolkit.finance.pricing.engines import kernel, select_backend
@@ -84,6 +86,8 @@ class SwaptionRiskResult:
 
 def _unit_fixed_swap(swap):
     """The underlying with its whole fixed rule replaced by a unit coupon, dated events included."""
+    if isinstance(swap, FixedFloatSwap):
+        return swap.with_fixed_coupon(1.0)
     receive = swap.receive_leg
     pay = swap.pay_leg
     if receive.has_floating:
@@ -263,6 +267,7 @@ def _gamma_ladder(program, market, context):
     return gamma_ladder_from(program, program.program.inputs, market, context)
 
 
+@register_with(pricer_registry, iro.Swaption, overwrite=True)
 @register_with(pricer_registry, Swaption, overwrite=True)
 class SwaptionPricer:
     # Numpy is the always-available reference (numba is optional); pass Backend.Numba for

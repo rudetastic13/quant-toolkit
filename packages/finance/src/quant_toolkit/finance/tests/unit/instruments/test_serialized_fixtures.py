@@ -18,6 +18,7 @@ from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments import AmortizationType, leg
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
 from quant_toolkit.finance.instruments.resolution import Deposit, Fra, SofrFuture, Swap, Swaption
+from quant_toolkit.finance import products
 
 FIXTURES = Path(__file__).parent / "expects" / "serialized"
 AS_OF = Date(2026, 6, 1)
@@ -77,8 +78,18 @@ def _today() -> dict[str, Serializable]:
         ),
         "Deposit": Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
         "Fra": Fra.forward_starting(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
-        "SofrFuture": SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=AS_OF),
-        "Swaption": Swaption.european(
+        "Swaption": products.Swaption.european(
+            notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
+        ),
+        "FixedFloatSwap": products.FixedFloatSwap.receive(
+            fixed_rate=0.04, notional=1e6, rate_index="USD.CME-TERM-SOFR.3M", tenor="3Y", as_of=AS_OF
+        ),
+        "OISSwap": products.OISSwap.pay(
+            fixed_rate=0.04, notional=1e6, tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
+        ),
+        "SofrFuture": products.SofrFuture.from_ticker("SFRU26", contracts=3.0, entry_price=95.75),
+        "legacy.SofrFuture": SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=AS_OF),
+        "legacy.Swaption": Swaption.european(
             notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
         ),
     }

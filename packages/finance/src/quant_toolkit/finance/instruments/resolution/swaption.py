@@ -9,7 +9,7 @@ from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.resolution.builders import Swap
 
 
-@serializable("Swaption")
+@serializable("legacy.Swaption")  # retired once products.iro replaces it
 @dataclass(frozen=True, kw_only=True)
 class Swaption(Priceable):
     """European option on a forward-starting fixed/float swap.
