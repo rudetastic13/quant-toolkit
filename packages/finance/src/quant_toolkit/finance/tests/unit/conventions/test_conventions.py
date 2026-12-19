@@ -246,4 +246,4 @@ class TestBundledFixingConventions(UnitTest):
 
         swap = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=Date(2026, 6, 1))
         floating = next(leg for leg in swap if leg.is_floating)
-        self.assertEqual(floating.rate_calendar, "us_sifma")
+        self.assertEqual(floating.observation.calendar, "us_sifma")

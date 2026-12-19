@@ -7,7 +7,8 @@ import numpy as np
 from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
-from quant_toolkit.finance.instruments import CommonInstrument, CouponType, PrincipalExchange
+from quant_toolkit.finance.instruments import PrincipalExchange
+from quant_toolkit.finance.instruments.leg import FixedCoupon, Leg, Principal
 from quant_toolkit.finance.instruments.payment import Payment
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -55,21 +56,21 @@ class TestPayments(UnitTest):
     def test_fee_matches_single_exchange_without_needing_an_accrual_start(self):
         market = _market()
         fee = Payment(amount=-250.0, currency="USD", payment_date=DUE, funding_id="UST")
-        equivalent = CommonInstrument(
+        # A 0% coupon earns nothing under any day count; the final exchange carries the cash.
+        equivalent = Leg(
             effective=TODAY,
             maturity=DUE,
             currency="USD",
-            notional=250.0,
+            principal=Principal(250.0, exchange=PrincipalExchange.Final),
             payment_frequency=Frequency.Once,
-            day_count_method=DayCountMethod.Unused,
-            coupon_type=CouponType.Zero,
-            principal_exchange=PrincipalExchange.Final,
+            day_count_method=DayCountMethod.Actual360,
+            coupon=FixedCoupon(0.0),
         )
+        equivalent.validate()
         spec = leg_spec(equivalent, -1.0, fee.discount_curve, "USD.SOFR.1D", 0)
         program = PricingProgram(compile_portfolio([spec]))
-        result = program.price(market, ["pv", "cashflows", "annuity", "pv01"])
-        # The equivalent leg creates an extra zero coupon row that a fee does not need.
+        result = program.price(market, ["pv", "cashflows"])
+        # The equivalent leg creates an extra zero coupon row that a fee does not need. That row
+        # also reports an annuity and PV01, which is why known cash belongs on the payment path.
         np.testing.assert_array_equal(result.cashflows.is_principal, [False, True])
-        np.testing.assert_array_equal(result.get("annuity"), [0.0])
-        np.testing.assert_array_equal(result.get("pv01"), [0.0])
         np.testing.assert_allclose(payment_pvs([fee], market), [result.pv], rtol=1e-14)

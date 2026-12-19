@@ -1,14 +1,13 @@
 """LegPricer — the one lowering from leg-bearing instruments to a compiled program.
 
-Any instrument that exposes ``legs`` (``(Leg, sign)`` or ``(CommonInstrument, sign)`` pairs),
-``currency``, ``index_name`` and ``funding_id`` prices here: swaps, deposits, FRAs, futures
-underlyings.  Lowering resolves each leg's payment and observation grids, the governing coupon
+Any instrument that exposes ``legs`` (``(Leg, sign)`` pairs), ``currency``, ``index_name``
+and ``funding_id`` prices here: swaps, deposits, FRAs, futures underlyings.  Lowering resolves each leg's payment and observation grids, the governing coupon
 per period, balances, principal flows and curve names into a numeric ``LegSpec``; the compiler
 then only assembles portfolio arrays.  The market is passed to ``price`` (never stored on the
 instrument), so the same compiled program reprices across scenarios cheaply.
 
-A composed :class:`~quant_toolkit.finance.instruments.leg.Leg` lowers directly.  The legacy
-``CommonInstrument`` path stays until its last product moves (stage 3 of the leg migration).
+Products validate their legs; lowering assumes valid terms and checks only what needs the
+generated grid.
 """
 
 from __future__ import annotations
@@ -21,8 +20,7 @@ from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Term
 from quant_toolkit.finance.dates.term import TermType
-from quant_toolkit.finance.instruments.common_instrument import CommonInstrument
-from quant_toolkit.finance.instruments.enums import AmortizationType, CouponType, MarginTreatment
+from quant_toolkit.finance.instruments.enums import AmortizationType, MarginTreatment
 from quant_toolkit.finance.instruments.leg import CouponSchedule, FixedCoupon, Leg, NotionalSchedule
 from quant_toolkit.finance.instruments.leg.coupon import Coupon
 from quant_toolkit.finance.instruments.priceable import pricer_registry
@@ -31,7 +29,6 @@ from quant_toolkit.finance.instruments.resolution.resolver import curve_name, fu
 from quant_toolkit.finance.instruments.schedules.amortization import (
     dated_balances,
     generated_balances,
-    notional_profile,
     principal_flows,
 )
 from quant_toolkit.finance.instruments.schedules.payment_schedule import (
@@ -47,16 +44,6 @@ from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.results import PricingResult
 from quant_toolkit.finance.pricing.types import Backend, RateKind
 
-LegTerms = Leg | CommonInstrument
-
-_LEGACY_KIND = {
-    CouponType.Zero: RateKind.Fixed,
-    CouponType.Fixed: RateKind.Fixed,
-    CouponType.Floating: RateKind.Float,
-    CouponType.GeometricAveraged: RateKind.Compounded,
-    CouponType.ArithmeticAveraged: RateKind.Averaged,
-}
-
 
 @runtime_checkable
 class LegInstrument(Protocol):
@@ -67,7 +54,7 @@ class LegInstrument(Protocol):
     funding_id: str
 
     @property
-    def legs(self) -> tuple[tuple[LegTerms, float], ...]: ...
+    def legs(self) -> tuple[tuple[Leg, float], ...]: ...
 
 
 def _business_days(term: Term | None) -> int:
@@ -82,7 +69,7 @@ def _bound(value: float | None, sentinel: float) -> float:
     return sentinel if value is None else float(value)
 
 
-def projection_curve_name(leg: LegTerms, default: str) -> str:
+def projection_curve_name(leg: Leg, default: str) -> str:
     """The leg's projection curve: its ``rate_index`` key (``'USD.SOFR.1D'``) when set, else ``default``.
 
     Lets a basis swap's legs project off different indices without any product-level field.
@@ -104,13 +91,13 @@ def projection_curve_name(leg: LegTerms, default: str) -> str:
     return str(key)
 
 
-def leg_spec(leg: LegTerms, sign: float, discount_curve: str, projection_curve: str, instrument: int) -> LegSpec:
+def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str, instrument: int) -> LegSpec:
     """Lower one leg to numbers: grids, per-period coupon terms, balances and principal flows.
 
     Parameters
     ----------
-    leg : Leg or CommonInstrument
-        Unsigned contract terms. A ``Leg`` is validated and lowered directly.
+    leg : Leg
+        Unsigned, validated contract terms. The owning product validates its legs.
     sign : float
         +1 receive, -1 pay.
     discount_curve : str
@@ -123,20 +110,38 @@ def leg_spec(leg: LegTerms, sign: float, discount_curve: str, projection_curve: 
 
     Raises
     ------
-    ValidationException
-        If a ``Leg`` fails validation.
     ValueError
         If a dated coupon or balance event, or a generated principal date, does not fall on
         the generated accrual grid.
     NotImplementedError
         For level-pay amortization on a leg with an index-linked period.
     """
-    if isinstance(leg, Leg):
-        return _lower_leg(leg, sign, discount_curve, projection_curve, instrument)
-    return _lower_common_instrument(leg, sign, discount_curve, projection_curve, instrument)
-
-
-# -- composed Leg ---------------------------------------------------------------------------
+    coupon = leg.coupon
+    rules = [event.coupon for event in coupon.events] if isinstance(coupon, CouponSchedule) else [coupon]
+    floating = any(rule.rate_kind.is_floating for rule in rules)
+    schedule = _leg_schedule(leg, rules, floating)
+    starts = schedule.accrual_starts
+    if isinstance(coupon, CouponSchedule):
+        anchors = np.array([event.start_date.to_numpy() for event in coupon.events], dtype="datetime64[D]")
+        anchors = align_anchors(anchors, schedule, leg.business_day_convention, leg.pay_calendar, path="coupon.events")
+        governing = governing_index(anchors, starts)
+    else:
+        anchors = starts[:1]  # one rule governs every period; level pay still needs an anchor
+        governing = np.zeros(schedule.n_periods, dtype=np.intp)
+    rows = [_coupon_row(rule) for rule in rules]
+    balances = _leg_balances(leg, schedule, anchors, rules)
+    dates, amounts = principal_flows(schedule, balances, leg.principal.exchange)
+    return LegSpec(
+        schedule=schedule,
+        coupon=CouponTerms.from_events(rows, governing),
+        sign=sign,
+        discount_curve=discount_curve,
+        projection_curve=projection_curve if floating else None,
+        notional=balances,
+        instrument=instrument,
+        principal_dates=dates,
+        principal_amounts=amounts,
+    )
 
 
 def _coupon_row(coupon: Coupon) -> CouponRow:
@@ -195,7 +200,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
         return np.full(schedule.n_periods, face)
     rates = None
     if rule.method is AmortizationType.LevelPay:
-        rates = np.array([rule.rate if isinstance(rule, FixedCoupon) else np.nan for rule in rules])
+        rates = np.array([coupon.rate if isinstance(coupon, FixedCoupon) else np.nan for coupon in rules])
     return generated_balances(
         leg,
         schedule,
@@ -207,95 +212,6 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
         frequency=rule.frequency,
         coupon_anchors=anchors,
         coupon_rates=rates,
-    )
-
-
-def _lower_leg(leg: Leg, sign: float, discount_curve: str, projection_curve: str, instrument: int) -> LegSpec:
-    """Direct lowering of a composed leg, without building a legacy contract."""
-    leg.validate()
-    coupon = leg.coupon
-    rules = [event.coupon for event in coupon.events] if isinstance(coupon, CouponSchedule) else [coupon]
-    floating = any(rule.rate_kind.is_floating for rule in rules)
-    schedule = _leg_schedule(leg, rules, floating)
-    starts = schedule.accrual_starts
-    if isinstance(coupon, CouponSchedule):
-        anchors = np.array([event.start_date.to_numpy() for event in coupon.events], dtype="datetime64[D]")
-        anchors = align_anchors(anchors, schedule, leg.business_day_convention, leg.pay_calendar, path="coupon.events")
-        governing = governing_index(anchors, starts)
-    else:
-        anchors = starts[:1]  # one rule governs every period; level pay still needs an anchor
-        governing = np.zeros(schedule.n_periods, dtype=np.intp)
-    rows = [_coupon_row(rule) for rule in rules]
-    balances = _leg_balances(leg, schedule, anchors, rules)
-    dates, amounts = principal_flows(schedule, balances, leg.principal.exchange)
-    return LegSpec(
-        schedule=schedule,
-        coupon=CouponTerms.from_events(rows, governing),
-        sign=sign,
-        discount_curve=discount_curve,
-        projection_curve=projection_curve if floating else None,
-        notional=balances,
-        instrument=instrument,
-        principal_dates=dates,
-        principal_amounts=amounts,
-    )
-
-
-# -- legacy CommonInstrument ----------------------------------------------------------------
-
-
-def _legacy_row(event) -> CouponRow:
-    """Lower one legacy CouponEvent to its column values."""
-    return (
-        _LEGACY_KIND.get(event.coupon_type, RateKind.Fixed),
-        float(getattr(event, "coupon_rate", 0.0) or 0.0),
-        float(getattr(event, "spread", 0.0) or 0.0),
-        _bound(getattr(event, "index_floor", None), NO_FLOOR),
-        _bound(getattr(event, "cap", None), NO_CAP),
-        _bound(getattr(event, "floor", None), NO_FLOOR),
-        getattr(event, "margin_treatment", MarginTreatment.Inclusive),
-    )
-
-
-def _lower_common_instrument(
-    leg: CommonInstrument, sign: float, discount_curve: str, projection_curve: str, instrument: int
-) -> LegSpec:
-    """Lower the legacy flat contract. Removed with ``CommonInstrument`` at stage 3."""
-    schedule = build_payment_schedule(
-        effective=leg.effective,
-        maturity=leg.maturity,
-        frequency=leg.payment_frequency,
-        day_count_method=leg.day_count_method,
-        bdc=leg.business_day_convention,
-        calendar=leg.pay_calendar,
-        roll=leg.roll_convention,
-        direction=leg.direction,
-        payment_delay=leg.payment_delay,
-        first_regular=leg.first_regular_accrual_date,
-        last_regular=leg.last_regular_accrual_date,
-        reset_frequency=leg.reset_frequency,
-        fixing_type=leg.fixing_type,
-        build_observations=leg.needs_observation_grid,
-        observation_calendar=leg.rate_calendar,
-        rate_lookback=_business_days(leg.rate_lookback),
-        rate_lockout=_business_days(leg.rate_lockout),
-        lookback_style=leg.lookback_style,
-    )
-    events = leg.coupon_schedule.events
-    anchors = np.array([event.start_date.to_numpy() for event in events], dtype="datetime64[D]")
-    governing = governing_index(anchors, schedule.accrual_starts)
-    balances = notional_profile(leg, schedule)
-    dates, amounts = principal_flows(schedule, balances, leg.principal_exchange)
-    return LegSpec(
-        schedule=schedule,
-        coupon=CouponTerms.from_events([_legacy_row(event) for event in events], governing),
-        sign=sign,
-        discount_curve=discount_curve,
-        projection_curve=projection_curve if leg.is_floating else None,
-        notional=balances,
-        instrument=instrument,
-        principal_dates=dates,
-        principal_amounts=amounts,
     )
 
 

@@ -1,31 +1,16 @@
-# Composed legs and the migration from CommonInstrument
+# Composed legs
 
-**Contracts and direct compilation implemented. Product migration pending.** Replace `CommonInstrument` with `Leg` as the contract
-used by product builders. Keep the familiar product constructors and the numerical interface
-from `LegSpec` through `KernelInputs`. The [contract guide](leg_prototype.md) demonstrates construction,
-editing, fees and timings. The [current pricing architecture](pricing_architecture.md) still uses
-`CommonInstrument`. The [work plan](pricing_backlog.md) tracks the transition.
+Every product is built from [`Leg`](../packages/finance/src/quant_toolkit/finance/instruments/leg/)
+contracts. A leg holds its dating terms, one coupon definition, a principal and the fixing
+conventions. [`leg_spec`](../packages/finance/src/quant_toolkit/finance/pricing/pricers/legs.py)
+lowers it to the numeric `LegSpec` the compiler assembles into `KernelInputs`. The
+[pricing architecture](pricing_architecture.md) shows the products in use.
 
-## Why change the contract?
-
-A flat constructor is convenient for a standard swap. Problems arise when the resulting object
-retains both a shorthand and the schedule that supersedes it. Two edits expose the ambiguity
-in the current [leg implementation](../packages/finance/src/quant_toolkit/finance/instruments/common_instrument.py).
-
-- On a flat 4% leg, `leg.replace(coupon_rate=0.05)` gives 5%. The standard `dataclasses.replace`
-  carries the previous schedule into construction. The flat rate reads 5% while the pricer still uses 4%.
-- On a leg with dated balances, setting `amortization=AmortizationType.Bullet` leaves the schedule
-  in control. Clearing the schedule alone leaves `Custom` without a schedule and raises.
-
-Give each decision one owner. Replacing a rule with a schedule, or a schedule with a rule,
-is one edit. Product builders still accept simple terms such as a signed notional, fixed rate,
-index and tenor. They resolve conventions and return validated contracts in one call. Direct
-construction remains available for research and bespoke legs.
-
-The cost is more types to learn and an extra allocation when building a fresh principal.
-The [construction benchmark](leg_prototype.md#construction-cost) shows the impact of sharing
-principal terms. The current adapter still makes the full path slower than constructing
-`CommonInstrument` directly.
+**Why composed.** The former flat leg kept a shorthand beside the schedule that superseded it.
+Replacing the flat rate left the pricer reading the old schedule, and switching dated balances
+back to a bullet needed two coordinated edits. Here each decision has one owner, so replacing a
+rule with a schedule, or a schedule with a rule, is one edit. Product builders still take simple
+trader terms, resolve conventions and return validated contracts in one call.
 
 ## Ownership
 
@@ -43,47 +28,106 @@ flowchart LR
 
 | Owner | Contractual responsibility |
 | --- | --- |
-| Product | Pay or receive direction, leg pairing, product-specific checks and funding convention. A swaption takes its direction and constant strike from the underlying swap. |
+| Product | Pay or receive direction, leg pairing, product-specific checks and funding convention. Validates its legs. A swaption takes its direction and single strike from the underlying swap. |
 | `Leg` | Effective and maturity dates, currency, payment frequency, day count, calendar, roll, stubs and delays. Checks that the components work together. |
 | `Leg.coupon` | One `FixedCoupon`, `FloatingCoupon` or `CouponSchedule`. A single rule follows the effective date. Dated events retain their anchors when the leg moves. |
 | `Leg.observation` | Reset frequency, fixing convention and calendar, lookback style, lookback and lockout across floating segments. |
 | `Leg.principal` | Unsigned opening notional, an `Amortization` rule or `NotionalSchedule`, and `PrincipalExchange`. The opening amount applies until the first scheduled change. |
-| `Payment` | One unconditional signed amount, currency, settlement date and funding identifier. Examples include an unwind fee, an upfront amount on an off-market swap and an option premium. |
+| `Payment` | One unconditional signed amount, currency, settlement date and funding identifier: an unwind fee, an upfront amount on an off-market swap, an option premium. |
 
-Keep the contractual terms in `instruments`, the date and balance calculations in
-`instruments/schedules`, and the mapping to `LegSpec` in pricing. A product with different
-contractual checks or exercise rights merits a separate class. A different coupon or amortization
-pattern can usually use a factory on an existing product.
+Contractual terms live in `instruments`, date and balance calculations in `instruments/schedules`,
+and the mapping to `LegSpec` in pricing. A product with different contractual checks or exercise
+rights merits its own class. A different coupon or amortization pattern is a factory on an
+existing product.
 
-### Coupon rules and validation
+## Build and edit a leg
 
-`CouponEvent(start_date, coupon)` holds the same `FixedCoupon` or `FloatingCoupon` used on
-a flat leg. Each rule exposes the engine's `RateKind`. Floating rules take an explicit projection
-`CurveKey`. The adapter preserves margin treatment, spread and bounds when creating legacy events.
+```python
+from dataclasses import replace
 
-- Assemble and edit terms freely, then call `leg.validate()` or let a product collect both legs
-  through [`_validation_components()`](validation_design.md). The outer call sets the severity threshold.
-  `validate(None)` returns the complete report with indexed child paths.
+from quant_toolkit.finance.conventions import CurveKey
+from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
+from quant_toolkit.finance.instruments import AmortizationType, PrincipalExchange
+from quant_toolkit.finance.instruments.leg import (
+    Amortization, CouponEvent, CouponSchedule, FixedCoupon, FloatingCoupon, Leg,
+    NotionalEvent, NotionalSchedule, ObservationConvention, Principal, RateKind,
+)
+from quant_toolkit.finance.instruments.resolution import Swap
+
+start = Date(2026, 1, 15)
+step = Date(2028, 1, 15)
+fixed = Leg(
+    effective=start, maturity=Date(2031, 1, 15), currency="USD", principal=Principal(1e6),
+    payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360,
+    coupon=FixedCoupon(0.04),
+)
+floating = fixed.replace(
+    coupon=FloatingCoupon(CurveKey.projection("USD", "SOFR"), rate_kind=RateKind.Compounded),
+    observation=ObservationConvention(reset_frequency=Frequency.Daily),
+)
+assert floating.principal is fixed.principal
+swap = Swap(receive_leg=fixed, pay_leg=floating, currency="USD", index_name="USD.SOFR.1D")  # validates both legs
+
+loan = fixed.replace(
+    principal=Principal(
+        fixed.notional,
+        amortization=Amortization(AmortizationType.StraightLine, frequency=Frequency.Annually),
+        exchange=PrincipalExchange.Both,
+    ),
+)
+balances = NotionalSchedule((NotionalEvent(step, 750_000),))
+scheduled = loan.replace(
+    coupon=CouponSchedule((CouponEvent(start, fixed.coupon), CouponEvent(step, FixedCoupon(0.05)))),
+    principal=replace(loan.principal, amortization=balances),
+)
+bullet = scheduled.replace(coupon=FixedCoupon(0.045), principal=replace(scheduled.principal, amortization=Amortization()))
+scheduled.validate()
+assert Leg.from_json(scheduled.to_json()) == scheduled
+assert scheduled.is_fixed and not scheduled.is_constant_coupon
+assert bullet.fixed_rate == 0.045
+assert bullet.principal.exchange is PrincipalExchange.Both
+assert bullet.principal.amortization == Amortization()  # one edit replaced the dated balances
+```
+
+## Coupon rules and validation
+
+`CouponEvent(start_date, coupon)` holds the same `FixedCoupon` or `FloatingCoupon` used on a flat
+leg. Each rule carries the engine's `RateKind`. Floating rules take an explicit projection
+`CurveKey`. Margin treatment, spread and bounds lower directly to the compiled columns.
+
+- Construction, replacement and document loading defer validation. Products validate their legs
+  when they are built, collecting child findings through
+  [`_validation_components()`](validation_design.md). `validate(None)` returns the complete report
+  with indexed child paths.
 - The leg checks coverage, a common projection key, reset cadence, amortization dates and
-  frequencies. Missing dates skip only checks that need those dates. Compilation checks grid
-  alignment. Market binding checks curves and fixings.
-- A fixed step-up is wholly fixed but has no single strike. A fixed-to-floating leg needs
-  projection and fails the vanilla swaption pairing check. Equal fixed events can define one strike.
-- Keep read-only accessors such as `leg.notional`, `leg.fixed_rate` and `leg.has_floating`.
-  Standard dataclass replacement and `leg.replace` both defer validation. Events and schedules
-  are frozen. Treat nested dates and terms as read-only.
+  frequencies. Missing dates skip only the checks that need them. Averaging and compounding
+  require an explicit reset frequency, daily for an overnight index.
+- Compilation assumes valid terms and checks what needs the generated grid: a dated coupon or
+  balance event must start an accrual period. Anchors roll with the accrual boundaries, so an
+  event on a weekend roll date governs the rolled period. Market binding checks curves and fixings.
+- A fixed step-up is wholly fixed but has no single strike, and a fixed-to-floating leg is neither
+  fixed nor floating. Both fail the vanilla swaption pairing check. Equal fixed events define one strike.
+- Accessors such as `leg.notional`, `leg.fixed_rate`, `leg.is_fixed`, `leg.is_floating` and
+  `leg.has_floating` are read-only views. The dataclasses and event tuples are frozen; treat shared
+  `Date` and `Term` objects as read-only.
 
-### Principal and settlement
+```python
+incomplete = floating.replace(effective=None, principal=Principal(-1))
+report = incomplete.validate(None)
+assert len(report.failures) == 2
+assert any(error.path == "principal.notional" for error in report.failures)
+```
 
-Amortization determines the balance that earns interest. Exchange instructions determine
-whether changes in that balance move cash. For example, an amortizing swap and a loan can
-both accrue on 100, 75, 50 and 25. The swap can exchange no principal. From the lender's
-perspective the loan can pay out 100 initially and receive four repayments of 25.
+## Principal and settlement
 
-Keep the current enum inside `Principal` for the first migration. `Unused` exchanges nothing,
-`Initial` exchanges the opening balance, `Final` settles each balance change and the remaining
-balance, and `Both` combines the two. The name `Final` is misleading for amortizers. Revisit
-it when independently dated principal exchanges have a concrete use case.
+Amortization determines the balance that earns interest. Exchange instructions determine whether
+changes in that balance move cash. An amortizing swap and a loan can both accrue on 100, 75, 50
+and 25: the swap exchanges no principal, while the loan pays out 100 initially and receives four
+repayments of 25 (signs from the lender's perspective).
+
+`Unused` exchanges nothing, `Initial` exchanges the opening balance, `Final` settles each balance
+change and the remaining balance, and `Both` combines the two. The name `Final` is misleading for
+amortizers; revisit it when independently dated principal exchanges have a concrete use case.
 
 | Amortization field | Meaning |
 | --- | --- |
@@ -92,66 +136,67 @@ it when independently dated principal exchanges have a concrete use case.
 | `term` | Size scheduled payments over this horizon starting at `start`. Defaults to the window through `end`. |
 | `frequency` | Principal payment cadence. Defaults to the coupon frequency. Principal dates must align with the coupon grid. |
 
-For a ten-year loan with two years of interest only and a 30-year amortization term, size the
-payments over 30 years from year two. The remaining balance falls due at year ten. The
+For a ten-year loan with two years of interest only and a 30-year amortization term, payments are
+sized over 30 years from year two and the remaining balance falls due at year ten. The
 [amortization tests](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/test_amortization.py)
 also cover an early balloon and slower principal payments.
 
-A known fee has no balance or accrual period. Discount its signed amount once using
-`currency` and `funding_id`. A zero coupon with unused day count produces zero interest.
-Adding a final exchange can reproduce the fee PV but creates an extra coupon row and labels
-the cash as principal. Use the [payment calculator](leg_prototype.md#fees-and-premiums) for known
-cash. An exercise-contingent fee belongs in the exercise decision until the obligation is known.
+## Fees and premiums
 
-## Migration approach
+An upfront payment on an off-market swap, an unwind fee or an unconditional swaption premium
+settles on its own date. Keep that cash separate from the coupon and outstanding balance. Pass the
+product's `funding_id` to discount it on the same curve, or name a different one.
 
-1. **Define the contracts.** Separate reusable coupon, principal and observation terms from the
-   `Leg` container. Unify dated and undated coupon definitions. Keep financial calculations
-   independently testable. Set up native serialization for the new components.
-2. **Compile directly (complete).** [leg_spec](../packages/finance/src/quant_toolkit/finance/pricing/pricers/legs.py)
-   lowers a `Leg` without the adapter. It resolves payment and observation grids, the governing coupon
-   per period as numeric `CouponTerms`, static balances through the shared
-   [balance functions](../packages/finance/src/quant_toolkit/finance/instruments/schedules/amortization.py)
-   and principal flows into `LegSpec`. `compile_portfolio` only assembles portfolio arrays. Dated
-   coupon and balance events must start a generated accrual period, and anchors roll with the
-   accrual boundaries. The engines are unchanged. Every existing leg shape compiles to identical
-   columns on both paths, apart from the anchor roll under `Preceding` noted in the
-   [work plan](pricing_backlog.md).
-3. **Switch products and remove the old path.** Keep the existing product factory signatures.
-   Update direct leg access, `join_legs`, examples and exports. Remove the flat constructor,
-   `CouponType.Custom`, special replacement logic and `to_common_instrument()` when the last
-   caller has moved. Direct callers of `CommonInstrument(...)` must switch to `Leg(...)`.
+```python
+from quant_toolkit.finance.instruments.payment import Payment
+from quant_toolkit.finance.pricing.pricers.payments import payment_pvs
 
-| Consumer | Change at cutover |
-| --- | --- |
-| Swap and FRA | Share principal terms where appropriate. Preserve receive/pay order and apply the notional sign once. |
-| Deposit | Build one fixed coupon and a bullet principal with both exchanges. |
-| SOFR future | Build a unit principal and preserve the averaged or compounded coupon and daily fixing convention. |
-| Swaption and calibration helper | Read the fixed rate from the leg. Introduce `Swap.with_fixed_coupon(1.0)` for unit-coupon valuation and retain the original option strike. |
-| Risk template | Build the hedge at the implied par coupon. Hold that rate fixed while measuring curve risk. |
+fee = Payment(payment_date=start, amount=-2_500, currency=swap.currency, funding_id=swap.funding_id)
+assert fee.discount_curve == "USD.STDCSA"
+# With a market bound, payment_pvs([fee], market)[0] gives the fee PV in USD.
+```
 
-The existing [product builders](../packages/finance/src/quant_toolkit/finance/instruments/resolution/builders.py)
-can move into individual product modules as they grow. File layout is independent of numerical parity.
+The [payment calculator](../packages/finance/src/quant_toolkit/finance/pricing/pricers/payments.py)
+returns one signed PV per payment in its original currency. Sum a fee with the product PV once,
+when both are in the same currency and on the same quantity basis. A single-period leg with a 0%
+coupon and a final exchange reproduces a fee's PV, but adds a coupon row that also reports an
+annuity, so known cash belongs on the payment path. An exercise-contingent fee belongs in the
+exercise decision until the obligation is known.
 
-### Product serialization reset
+## Persistence
 
-The current finance product documents have no external consumers. Start the composed product
-schemas at version 1. Replace the old product fixtures at cutover, including nested swap and
-swaption examples. Remove the `CommonInstrument` registration and obsolete product upgrades.
-No compatibility reader or migration chain is required for these old product documents.
+Save legs and products directly. Documents carry authored terms only: a curve key is stored as text
+and restored as a `CurveKey`, and no derived classification or pricing grid is persisted. The
+composed products started their schemas at version 1 when they replaced the flat leg; the
+[shared serializer and versioning rules](../packages/common/src/quant_toolkit/common/object/README.md)
+govern every later change.
 
-Persist authored terms only. Regenerate fixtures from current builders and verify round trips,
-including identical PV and risk on the same market. This one-time reset leaves the
-[shared serializer and future versioning rules](../packages/common/src/quant_toolkit/common/object/README.md)
-intact. Market snapshots are a separate project.
+## Construction cost
+
+Microseconds per leg on Python 3.14.2, best of five samples of 2,000 calls. Plain construction
+defers validation. The shared case reuses a principal. "Through compilation" adds validation,
+lowering to `LegSpec` (payment and observation grids, coupon terms, balances, principal flows) and
+assembling `KernelInputs`. Market binding and pricing are excluded. Timings are machine-specific.
+
+| Contract | Leg | Shared principal | Leg + validation | Through compilation |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed bullet | 1.5 | 1.2 | 4.9 | 69 |
+| Compounded SOFR (daily fixings) | 2.4 | 2.2 | 6.9 | 150 |
+| Straight-line amortization | 2.0 | 1.2 | 5.2 | 136 |
+| Dated coupons and balances | 2.4 | 1.8 | 11.2 | 100 |
+
+Grid generation is most of the compiled cost, and it is paid once per compiled program, not per
+scenario.
+
+```bash
+python -m pytest --no-cov -s packages/finance/src/quant_toolkit/finance/tests/performance/test_leg_construction_perf.py
+```
 
 ## Later work and open questions
 
-The following proposals do not block direct compilation.
-
-- **Linked balances.** Today's `join_legs` checks dates and currency. A future composite instrument
-  could carry one phase's closing balance into the next phase without a redemption and redraw.
-  Define which phase owns settlement and how fixings cross the boundary.
+- **Composite legs.** A composite layer can join legs end to end (piecewise-regular dating) and
+  later carry one phase's closing balance into the next without a redemption and redraw. Define
+  which phase owns settlement and how fixings cross the boundary.
 - **Balance calculations.** A proposed `PrincipalProfile` reconciles each period using
   `closing = opening + advances + capitalized_interest - scheduled_principal - unscheduled_principal`.
   Capitalized interest grows the debt without a cash advance. For negative amortization, distinguish

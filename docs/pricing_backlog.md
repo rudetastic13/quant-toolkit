@@ -1,40 +1,21 @@
 # Pricing work plan
 
-## Next up — compile composed legs directly
+## Composed legs (complete)
 
-The [leg design decision](leg_design.md) records the reasons, ownership and migration sequence.
-The [contract guide](leg_prototype.md) has runnable examples and construction timings. Current product
-builders still use `CommonInstrument`.
+Every product is built from [`Leg`](leg_design.md); `CommonInstrument`, its adapter and `join_legs`
+are gone. Products built through the unchanged factories reproduced every compiled column, PV and
+risk bit for bit against a baseline frozen before the switch, and the
+[leg-shapes regression](../packages/finance/src/quant_toolkit/finance/tests/regression/test_leg_shapes.py)
+matches its stored per-period rates and PVs. Two deliberate changes: dated event anchors roll with
+the accrual boundaries (under `Preceding` the old path started a weekend-dated step one period late),
+and a swaption underlying needs a single-rate fixed leg against a wholly floating leg.
 
-| Stage | Work | Completion check |
-| --- | --- | --- |
-| 1. Contracts (complete) | Unify flat and dated coupon definitions. Separate `Leg`, `Principal`, amortization and observation terms. | Both replacement APIs work for flat and dated terms. Test validation, explicit date anchors and native serialization. |
-| 2. Compilation (complete) | Compile `Leg` directly to `LegSpec`. `LegSpec` carries resolved coupon columns and principal flows. The compiler only assembles portfolio arrays. | Compare all compiled columns, principal signs, cashflows, PV and risk for existing leg shapes. Benchmark construction through compilation against the current path. |
-| 3. Products | Switch swaps, deposits, FRAs, SOFR futures, swaptions and their consumers. | Preserve factory signatures, pass product and risk regressions, replace product fixtures and remove the adapter and `CommonInstrument`. |
+Follow-up stages, kept out of the migration so APIs stayed unchanged:
 
-### Product serialization reset
-
-[Replace the old product documents](leg_design.md#product-serialization-reset) at stage 3.
-The new fixtures must round-trip and reproduce PV and risk. Keep the common serializer unchanged.
-
-### Evidence and outstanding checks
-
-- [x] [Composed leg tests](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/test_leg.py)
-  cover coupon edits, date changes, switching scheduled balances to a bullet, a delayed balloon
-  and the same amortization with and without principal exchanges.
-- [x] [Payment tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_payments.py)
-  cover signed fees, funding curve choice, expired payments and equivalence to a single principal exchange.
-- [x] The adapter reproduces compiled columns and NumPy and Numba PV for fixed level-pay and compounded SOFR legs.
-- [x] [Direct lowering tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_leg_lowering.py)
-  repeat the batch, PV and pillar-gradient checks without the adapter. Fourteen leg shapes compile to
-  identical columns and dtypes, and NumPy and Numba PV and Numba pillar gradients match exactly.
-- [x] Direct compilation preserves the cashflow report isolation regression through `LegPricer`.
-- [x] Compilation checks dated coupon and balance events against the generated accrual starts.
-  Anchors roll with the accrual boundaries. Under `Preceding` the legacy path started a step on a
-  weekend roll date one period late; the direct path starts it on the rolled boundary.
-- [x] [Construction through compilation](../packages/finance/src/quant_toolkit/finance/tests/performance/test_leg_compilation_perf.py)
-  is 0.9–1.0× the `CommonInstrument` path for flat legs and a 50-swap book, and 1.2× for dated coupons
-  and balances, which pay for leg validation and the grid checks. The adapter path is 1.1–1.3×.
+- Funding on `Leg` (per-currency discounting for cross-currency and FX swaps) and product fees.
+- Desk-named product classes, full curve-key index arguments, and dropping the product-level `index_name`.
+- Replace `CouponType` with `RateKind` in conventions and factory arguments (Excel passes it today).
+- A futures contract table, and a composite layer for legs joined end to end.
 
 The pricing graph pilot can proceed against the existing compiled arrays. Establish baselines
 (6), extract financial calculators (7), then implement the first combined request (14). Check that
@@ -46,8 +27,8 @@ The common DAG, graph execution and scenario forks merged in #49. The finance gr
 [proposed](dags/DAG-Financial-Math-and-Domain-Graphs.md#delivery-sequence).
 
 1. **Cashflow report isolation (merged in #50).** Editing a returned report leaves compiled arrays and subsequent valuations unchanged. PV-only requests skip report allocation.
-2. **Coupon validation (composed legs).** Explicit validation checks event order, bounds, projection keys and reset cadence. Retire `CouponType.Custom` with the flat leg API.
-3. **Vanilla swaption strike handling (pending).** Require one constant fixed strike opposite an entirely floating leg. Replace the full fixed schedule for unit-coupon valuation. Verify equal forward, annuity, PV and risk for flat and scheduled 4% coupons in both directions.
+2. **Coupon validation (composed legs, merged).** Explicit validation checks event order, bounds, projection keys and reset cadence. `CouponType` itself goes in the follow-up above.
+3. **Vanilla swaption strike handling (done with the Leg migration).** The underlying needs one single-rate fixed leg opposite a wholly floating leg; unit-coupon valuation replaces the whole fixed rule. Flat and equal-dated 4% coupons price identically for payers and receivers (they compile to the same columns, so forward, annuity and risk match too).
 
 ## Remaining pricing work by estimated effort
 

@@ -6,9 +6,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from quant_toolkit.common.object.serializer import serializable
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
-from quant_toolkit.finance.instruments.common_instrument import CommonInstrument
 from quant_toolkit.finance.instruments.enums import CouponType
+from quant_toolkit.finance.instruments.leg import FloatingCoupon, Leg, ObservationConvention, Principal
 from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.resolution.resolver import curve_name
 
@@ -62,18 +63,47 @@ def _first_business_day(year: int, month: int) -> Date:
     return Date.from_numpy(np.busday_offset(first, 0, roll="forward"))
 
 
+def _reference_period(contract: str, year: int, month: int) -> tuple[Date, Date, CouponType, float]:
+    """Reference window, coupon style and default point value of one contract month.
+
+    Raises
+    ------
+    ValueError
+        For an unsupported contract code, or an SR3 month outside March, June, September
+        and December.
+    """
+    if contract == "SR3":
+        if month not in _QUARTERLY:
+            raise ValueError("SR3 trades quarterly IMM months H/M/U/Z")
+        start = imm_date(year, month)
+        return start, next_quarterly_imm(start), CouponType.GeometricAveraged, 25.0
+    if contract == "SR1":
+        next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
+        # The final fixing accrues through the first business day of the next month.
+        end = _first_business_day(next_year, next_month)
+        return _first_business_day(year, month), end, CouponType.ArithmeticAveraged, 41.666666666666664
+    raise ValueError("supported SOFR futures are 'SR1' and 'SR3'")
+
+
 @serializable("SofrFuture")
 @dataclass(frozen=True, kw_only=True)
 class SofrFuture(Priceable):
     """Resolved SR1/SR3 future, independent of curves and market state.
 
-    ``future(market, requests)`` prices standalone through ``FuturesPricer``.
+    The contract code and month are the authored terms. The reference window and the
+    averaging or compounding rule follow from them. ``future(market, requests)`` prices
+    standalone through ``FuturesPricer``.
+
+    Parameters
+    ----------
+    contract : str
+        ``"SR1"`` or ``"SR3"``.
+    month : str
+        Contract month as ``"YYYY-MM"``.
     """
 
     contract: str
-    ref_start: Date
-    ref_end: Date
-    coupon_type: CouponType
+    month: str
     day_count_method: DayCountMethod = DayCountMethod.Actual360
     currency: str = "USD"
     index_name: str = "USD.SOFR.1D"
@@ -83,20 +113,50 @@ class SofrFuture(Priceable):
     entry_price: float | None = None
     convexity: float = 0.0
 
+    def __post_init__(self) -> None:
+        self._period()  # an unsupported code or month fails on construction
+
+    def _period(self) -> tuple[Date, Date, CouponType, float]:
+        return _reference_period(self.contract, *_contract_month(self.month))
+
     @property
-    def legs(self) -> tuple[tuple[CommonInstrument, float], ...]:
-        """The reference period as one unit-notional leg: daily fixings compounded or averaged over it.
+    def ref_start(self) -> Date:
+        """First day of the reference period."""
+        return self._period()[0]
+
+    @property
+    def ref_end(self) -> Date:
+        """End of the reference period: the last fixing accrues up to this date."""
+        return self._period()[1]
+
+    @property
+    def coupon_type(self) -> CouponType:
+        """Compounded for SR3, arithmetic average for SR1."""
+        return self._period()[2]
+
+    @property
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
+        """The reference period as one validated unit-notional leg: daily fixings compounded or averaged.
 
         Contract dates are already good business days, so no adjustment; fixings read every
         calendar day's rate (the exchange's weekday grid), hence ``no_holidays``.
         """
-        leg = CommonInstrument(
-            effective=self.ref_start, maturity=self.ref_end, currency=self.currency, notional=1.0,
-            payment_frequency=Frequency.Once, day_count_method=self.day_count_method,
-            business_day_convention=BDC.NoAdjustment, pay_calendar="no_holidays",
-            coupon_type=self.coupon_type, rate_index=curve_name(self.currency, self.index_name),
-            reset_frequency=Frequency.Daily, rate_calendar="no_holidays",
+        start, end, coupon_type, _ = self._period()
+        leg = Leg(
+            effective=start,
+            maturity=end,
+            currency=self.currency,
+            principal=Principal(1.0),
+            payment_frequency=Frequency.Once,
+            day_count_method=self.day_count_method,
+            business_day_convention=BDC.NoAdjustment,
+            pay_calendar="no_holidays",
+            coupon=FloatingCoupon(
+                CurveKey.parse(curve_name(self.currency, self.index_name)), rate_kind=coupon_type.rate_kind
+            ),
+            observation=ObservationConvention(reset_frequency=Frequency.Daily, calendar="no_holidays"),
         )
+        leg.validate()
         return ((leg, 1.0),)
 
     @classmethod
@@ -114,31 +174,21 @@ class SofrFuture(Priceable):
         entry_price: float | None = None,
         convexity: float = 0.0,
     ) -> "SofrFuture":
+        """Build a live future from its code and month (``"U26"``, ``"2026-09"`` or ``(2026, 9)``).
+
+        Raises
+        ------
+        ValueError
+            If the reference period has already ended as of ``as_of``.
+        """
         code = contract.upper()
         year, number = _contract_month(month)
-        if code == "SR3":
-            if number not in _QUARTERLY:
-                raise ValueError("SR3 trades quarterly IMM months H/M/U/Z")
-            start = imm_date(year, number)
-            end = next_quarterly_imm(start)
-            coupon_type = CouponType.GeometricAveraged
-            default_point_value = 25.0
-        elif code == "SR1":
-            start = _first_business_day(year, number)
-            next_year, next_month = (year + 1, 1) if number == 12 else (year, number + 1)
-            # The final fixing accrues through the first business day of the next month.
-            end = _first_business_day(next_year, next_month)
-            coupon_type = CouponType.ArithmeticAveraged
-            default_point_value = 41.666666666666664
-        else:
-            raise ValueError("supported SOFR futures are 'SR1' and 'SR3'")
+        _, end, _, default_point_value = _reference_period(code, year, number)
         if end <= as_of:
             raise ValueError("future reference period has already ended as of valuation date")
         return cls(
             contract=code,
-            ref_start=start,
-            ref_end=end,
-            coupon_type=coupon_type,
+            month=f"{year:04d}-{number:02d}",
             currency=currency,
             index_name=rate_index,
             funding_id=funding_id,
@@ -147,4 +197,3 @@ class SofrFuture(Priceable):
             entry_price=None if entry_price is None else float(entry_price),
             convexity=float(convexity),
         )
-

@@ -1,6 +1,4 @@
-from quant_toolkit.finance.instruments.common_instrument import CommonInstrument
 from quant_toolkit.finance.instruments.enums import AmortizationType, CouponType, PrincipalExchange, RateKind
-from quant_toolkit.finance.instruments.join import join_legs
 from quant_toolkit.finance.instruments.leg import Leg
 from quant_toolkit.finance.instruments.priceable import (
     Priceable,
@@ -15,12 +13,10 @@ from quant_toolkit.finance.instruments import conventions as _conventions  # noq
 
 __all__ = [
     "AmortizationType",
-    "CommonInstrument",
     "CouponType",
     "Leg",
     "PrincipalExchange",
     "RateKind",
-    "join_legs",
     "Priceable",
     "PricingRequest",
     "pricer_registry",

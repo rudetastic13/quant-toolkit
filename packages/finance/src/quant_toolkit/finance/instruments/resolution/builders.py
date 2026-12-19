@@ -6,8 +6,8 @@ Two tiers, both self-documenting:
   input, the :class:`MarketConventions` bundle fills the rest.  Every overridable field is
   an explicit keyword argument (``None`` = "take the convention"), routed to the leg it
   belongs to — no ``**kwargs`` guessing.
-- **Direct construction** — build the ``CommonInstrument`` legs yourself and construct the
-  dataclass; the full surface is articulated by the dataclass definitions.
+- **Direct construction** — build the :class:`~quant_toolkit.finance.instruments.leg.Leg` terms
+  yourself and construct the dataclass; the full surface is articulated by the dataclass definitions.
 
 The dataclasses are pure data (no curve, no market state) and validate on construction:
 contracts round-trip through serialization without touching the convention registry.
@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from quant_toolkit.common.object import serializable
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Term, add_term
 from quant_toolkit.finance.dates.enums.fixing_type import FixingType
-from quant_toolkit.finance.instruments.common_instrument import CommonInstrument
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.instruments.enums import CouponType, PrincipalExchange
+from quant_toolkit.finance.instruments.leg import FixedCoupon, FloatingCoupon, Leg, ObservationConvention, Principal
 from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.resolution.resolver import STDCSA, curve_name, resolve_effective, roll_spot
 from quant_toolkit.finance.conventions import ConventionRegistry, default_registry
@@ -34,7 +35,7 @@ def _use(override, convention):
 @serializable("Swap")
 @dataclass(kw_only=True)
 class Swap(Priceable):
-    """Two fully-specified legs (``CommonInstrument`` each).
+    """Two fully-specified unsigned legs: receive and pay.
 
     Pure data plus the ``Priceable`` functor: ``swap(market)`` prices standalone through
     the same compile→reprice machinery the portfolio path uses (compiled once, cached).
@@ -44,17 +45,18 @@ class Swap(Priceable):
 
     Iterating a ``Swap`` yields its legs in pricing order (receive then pay) — the
     same order the pricer compiles them and ``KernelResult.leg_pv`` is laid out in;
-    ``legs`` pairs each with its sign.
+    ``legs`` pairs each with its sign.  Both legs are validated on construction.
     """
 
-    receive_leg: CommonInstrument
-    pay_leg: CommonInstrument
+    receive_leg: Leg
+    pay_leg: Leg
     currency: str
     index_name: str
     funding_id: str = STDCSA
 
     def __post_init__(self):
         for name, leg in (("receive_leg", self.receive_leg), ("pay_leg", self.pay_leg)):
+            leg.validate()
             if leg.currency != self.currency:
                 raise ValueError(
                     f"{name} currency ({leg.currency}) does not match swap currency ({self.currency})"
@@ -66,7 +68,7 @@ class Swap(Priceable):
         yield self.pay_leg
 
     @property
-    def legs(self) -> tuple[tuple[CommonInstrument, float], ...]:
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
         return ((self.receive_leg, 1.0), (self.pay_leg, -1.0))
 
     @classmethod
@@ -130,32 +132,41 @@ class Swap(Priceable):
         receive_fixed = notional >= 0
         notl = abs(float(notional))
 
-        fixed_leg = CommonInstrument(
-            effective=effective, maturity=maturity, currency=currency, notional=notl,
+        fixed_leg = Leg(
+            effective=effective,
+            maturity=maturity,
+            currency=currency,
+            principal=Principal(notl),
             payment_frequency=_use(fixed_frequency, fixed_conv.payment_frequency),
             day_count_method=_use(fixed_day_count, fixed_conv.day_count_method),
             business_day_convention=fixed_conv.business_day_convention,
             roll_convention=fixed_conv.roll_convention,
             pay_calendar=fixed_conv.pay_calendar,
             payment_delay=_use(payment_delay, fixed_conv.payment_delay),
-            coupon_type=CouponType.Fixed, coupon_rate=fixed_rate,
+            coupon=FixedCoupon(fixed_rate),
         )
-        float_leg = CommonInstrument(
-            effective=effective, maturity=maturity, currency=currency, notional=notl,
+        float_leg = fixed_leg.replace(  # shares the principal, dates and currency
             payment_frequency=_use(float_frequency, conv.float_leg_payment_frequency(idx)),
             day_count_method=_use(float_day_count, conv.float_leg_day_count),
             business_day_convention=float_conv.business_day_convention,
             roll_convention=float_conv.roll_convention,
             pay_calendar=float_conv.pay_calendar,
             payment_delay=_use(payment_delay, float_conv.payment_delay),
-            reset_frequency=_use(reset_frequency, conv.float_leg_reset_frequency(idx)),
-            fixing_type=_use(fixing_type, idx.family.fixing_type),
-            coupon_type=_use(float_coupon_type, float_conv.coupon_type),
-            rate_index=key,
-            rate_calendar=_use(fixing_calendar, idx.family.fixing_calendar),
-            spread=spread, cap=cap, floor=floor, index_floor=index_floor,
-            rate_lookback=_use(rate_lookback, float_conv.rate_lookback),
-            rate_lockout=_use(rate_lockout, float_conv.rate_lockout),
+            coupon=FloatingCoupon(
+                CurveKey.parse(key),
+                rate_kind=_use(float_coupon_type, float_conv.coupon_type).rate_kind,
+                spread=spread,
+                cap=cap,
+                floor=floor,
+                index_floor=index_floor,
+            ),
+            observation=ObservationConvention(
+                reset_frequency=_use(reset_frequency, conv.float_leg_reset_frequency(idx)),
+                fixing_type=_use(fixing_type, idx.family.fixing_type),
+                calendar=_use(fixing_calendar, idx.family.fixing_calendar),
+                lookback=_use(rate_lookback, float_conv.rate_lookback),
+                lockout=_use(rate_lockout, float_conv.rate_lockout),
+            ),
         )
 
         # receive fixed: receive_leg = fixed; pay fixed (negative notional): receive_leg = float
@@ -201,15 +212,20 @@ class Deposit(Priceable):
             )
 
     @property
-    def legs(self) -> tuple[tuple[CommonInstrument, float], ...]:
-        leg = CommonInstrument(
-            effective=self.effective, maturity=self.maturity, currency=self.currency,
-            notional=self.notional, payment_frequency=Frequency.Once,
-            day_count_method=self.day_count_method, business_day_convention=BDC.NoAdjustment,
-            coupon_type=CouponType.Fixed, coupon_rate=self.rate,
-            principal_exchange=PrincipalExchange.Both,
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
+        """One validated fixed leg. A negative notional borrows: the same leg, paid."""
+        leg = Leg(
+            effective=self.effective,
+            maturity=self.maturity,
+            currency=self.currency,
+            principal=Principal(abs(self.notional), exchange=PrincipalExchange.Both),
+            payment_frequency=Frequency.Once,
+            day_count_method=self.day_count_method,
+            business_day_convention=BDC.NoAdjustment,
+            coupon=FixedCoupon(self.rate),
         )
-        return ((leg, 1.0),)
+        leg.validate()
+        return ((leg, 1.0 if self.notional >= 0 else -1.0),)
 
     @classmethod
     def spot_deposit(
@@ -281,14 +297,21 @@ class Fra(Priceable):
             )
 
     @property
-    def legs(self) -> tuple[tuple[CommonInstrument, float], ...]:
-        common = dict(
-            effective=self.effective, maturity=self.maturity, currency=self.currency,
-            notional=abs(self.notional), payment_frequency=Frequency.Once,
-            day_count_method=self.day_count_method, business_day_convention=BDC.NoAdjustment,
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
+        """A validated one-period fixed leg against a single-fixing floating leg."""
+        fixed = Leg(
+            effective=self.effective,
+            maturity=self.maturity,
+            currency=self.currency,
+            principal=Principal(abs(self.notional)),
+            payment_frequency=Frequency.Once,
+            day_count_method=self.day_count_method,
+            business_day_convention=BDC.NoAdjustment,
+            coupon=FixedCoupon(self.coupon_rate),
         )
-        fixed = CommonInstrument(coupon_type=CouponType.Fixed, coupon_rate=self.coupon_rate, **common)
-        floating = CommonInstrument(coupon_type=CouponType.Floating, rate_index=self.rate_index, **common)
+        floating = fixed.replace(coupon=FloatingCoupon(CurveKey.parse(self.rate_index)))
+        fixed.validate()
+        floating.validate()
         receive_fixed = self.notional >= 0
         return ((fixed, 1.0), (floating, -1.0)) if receive_fixed else ((floating, 1.0), (fixed, -1.0))
 

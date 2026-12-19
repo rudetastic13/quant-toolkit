@@ -517,21 +517,19 @@ def risk(program: GraphProgram, market: MarketContext, *, seed: str = "instrumen
 
 ## 5. `leg_group` and the cashflow report edge
 
-Joined legs (`quant_toolkit.finance.instruments.join_legs`) are separate legs to the engine and separate rows
-in `CashflowReport`. A trader wants one row per economic leg.
+Legs joined end to end (a future composite layer; the old `join_legs` helper was removed) are
+separate legs to the engine and separate rows in `CashflowReport`. A trader wants one row per
+economic leg.
 
 - `LegSpec.group: int` and `KernelInputs.leg_group: IntArray (L,)` (default = leg index).
-  `LegPricer.compile` assigns one group per `legs` entry that came from a join (the join returns
-  its pairs tagged; `join_legs` gains `group: int | None`).
-- `CashflowReport` gains `leg_group`, `instrument`, and the per-period compile-time metadata the
-  compiler already computes and currently drops: `coupon_type` (`int8`, the governing event's
-  `CouponType`), `spread`, `index_floor`, `cap`, `floor`, `margin`. These are captured into
-  `KernelInputs` as report-only columns (the kernels ignore them) — the "capture, don't lower"
-  rule: reporting edges are captured, never lowered into kernels.
+  `LegPricer.compile` assigns one group per composite, so its pieces share one economic leg.
+- `CashflowReport` gains `leg_group`, `instrument`, and the per-period coupon terms that
+  `KernelInputs` already carries (`rate_kind`, `spread`, `index_floor`, `cap`, `floor`, `margin`),
+  copied into the report on request. Reporting reads compiled columns; it never adds kernel inputs.
 - `PricingResult.cashflows(net=True)` nets flows by `(instrument, leg_group, pay_date)` with
   `np.add.reduceat` over the group offsets (joined legs are adjacent, so groups are contiguous).
-  The leg-level `CouponType` reported for a group is `Custom` when any member leg is `Custom` or
-  when members differ, else the shared type.
+  Each netted row keeps its periods' `rate_kind`; a group with mixed rate kinds reports them per row
+  rather than inventing a group-level coupon label.
 - `regression/test_leg_shapes.py` example 10 (monthly-then-quarterly fixed) gains a netted-report
   assertion: one row per pay date, PVs equal to the sum of the two legs' rows.
 

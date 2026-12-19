@@ -7,7 +7,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, Frequency, DayCountMethod
-from quant_toolkit.finance.instruments.enums import CouponType
+from quant_toolkit.finance.instruments.enums import RateKind
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.instruments.resolution import Swap
@@ -41,14 +41,14 @@ class TestSwapResolution(UnitTest):
 
     def test_receive_fixed_is_default(self):
         swap = Swap.fixed_float_swap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.045, tenor="5Y", as_of=AS_OF)
-        self.assertEqual(swap.receive_leg.coupon_type, CouponType.Fixed)
-        self.assertEqual(swap.pay_leg.coupon_type, CouponType.GeometricAveraged)
+        self.assertEqual(swap.receive_leg.coupon.rate_kind, RateKind.Fixed)
+        self.assertEqual(swap.pay_leg.coupon.rate_kind, RateKind.Compounded)
 
     def test_negative_notional_pays_fixed(self):
         swap = Swap.fixed_float_swap(notional=-100, rate_index="USD.SOFR.1D", fixed_rate=0.045, tenor="5Y", as_of=AS_OF)
         # paying fixed: the fixed leg is now the pay leg
-        self.assertEqual(swap.pay_leg.coupon_type, CouponType.Fixed)
-        self.assertEqual(swap.receive_leg.coupon_type, CouponType.GeometricAveraged)
+        self.assertEqual(swap.pay_leg.coupon.rate_kind, RateKind.Fixed)
+        self.assertEqual(swap.receive_leg.coupon.rate_kind, RateKind.Compounded)
         self.assertEqual(swap.pay_leg.notional, 100.0)  # magnitude positive; sign is structural
 
 

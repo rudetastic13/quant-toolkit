@@ -27,10 +27,10 @@ This plan distinguishes the **target library** described in the draft from the *
 | Area | Target starting point | Reference and gap to close |
 |---|---|---|
 | Dates | Calendars, day counts, terms and schedules available | Verify day counts and settlement independently before bonds (section 11) |
-| Contracts | Enums, coupon, Leg, serialization and validation started | The [Leg package](leg_prototype.md) now supports native documents. [Direct compilation](leg_design.md) is pending |
+| Contracts | Enums, coupon, Leg, serialization and validation available | Every product is built from [composed legs](leg_design.md), compiled directly to `LegSpec` |
 | Market | Yield curve group and components available | [MarketContext](../packages/finance/src/quant_toolkit/finance/markets/context.py) already supports aliases and scenario copies. Protect the whole snapshot, including vols |
 | Vol | Existing surface work | [Vol surfaces and cubes](../packages/finance/src/quant_toolkit/finance/markets/vols/) supply a model for units, queries and node sensitivities |
-| Compilation and pricing | New contract path pending | [PricingProgram](pricing_architecture.md), NumPy and Numba already price flat contracts. Keep the numerical boundary through the Leg migration |
+| Compilation and pricing | Leg compilation available | [PricingProgram](pricing_architecture.md), NumPy and Numba price the composed products through the unchanged `LegSpec` to `KernelInputs` boundary |
 | Graphs | Domain integration pending | [Dag](../packages/common/src/quant_toolkit/common/dag.py), [Graph and Run](../packages/common/src/quant_toolkit/common/graph.py) exist. The [finance graphs](dags/DAG-Financial-Math-and-Domain-Graphs.md) are proposed clients |
 | Calibration and risk | Hand-ordered solves and stored bump sets in the current workflow | [Calibration](../packages/finance/src/quant_toolkit/finance/pricing/calibration/) and [risk](../packages/finance/src/quant_toolkit/finance/pricing/risk/) provide per-curve solves and Jacobians. Compose them across dependencies |
 | Bonds and Treasury futures | Shared universe and cheapest-to-deliver (CTD) selection pending | Appendix A.4 tests scenario reuse on synthetic data. Bond conventions and delivery rules still need independent checks |
@@ -718,7 +718,7 @@ Use `Run.pending` and opt-in `Run.events` together with provider call counters. 
 2. **Compare from the bottom up.** Check dates, signs, rate kinds, principal flags, curve keys and observation windows exactly. Compare balances, accrual fractions, rates, discount factors, signed cash, leg totals, PV and risk with documented absolute and relative tolerances per unit. Identify the first divergent row by instrument, leg, period and event.
 3. **Switch one product at a time.** Keep the existing route callable until parity and performance gates pass. Record each intentional convention change with an independent expected result. Route the product back if a release fails those gates. Remove the old path once its last caller has moved.
 
-In the reference checkout follow the [pricing backlog](pricing_backlog.md). Introduce native composed contracts, lower them directly alongside the adapter, then migrate product factories and replace product fixtures. Preserve the public factory calls and the `LegSpec` to `KernelInputs` interface throughout.
+The reference checkout completed this sequence for the Leg migration: native composed contracts, direct lowering beside a temporary adapter, then product factories and fixtures, with the public factory calls and the `LegSpec` to `KernelInputs` interface preserved. The [pricing backlog](pricing_backlog.md) records the evidence and follow-up stages.
 
 ## 16. Delivery plan
 

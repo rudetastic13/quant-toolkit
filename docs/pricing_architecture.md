@@ -4,9 +4,8 @@ How a raw trade record becomes a price — from a row of data, through an instru
 compiled `PricingProgram`, repriced against market data. This document lays out the flow,
 the design decisions, and the patterns in play.
 
-Products still build `CommonInstrument` legs. `leg_spec` also lowers a composed `Leg` directly, so
-products can switch without changing `LegSpec` or `KernelInputs`. The [composed leg design](leg_design.md)
-describes that migration.
+Products are built from composed `Leg` contracts, which `leg_spec` lowers directly to
+`LegSpec`. The [composed leg design](leg_design.md) records the decision and the migration.
 See the [pricing work plan](pricing_backlog.md) for migration checks.
 
 > **Backends & risk:** [engine_selection.md](engine_selection.md) — how a pricer's numeric
@@ -101,7 +100,7 @@ Reading it:
 flowchart TB
     subgraph CONTRACT["Contract layer — no market data"]
         CONV["ConventionRegistry<br/>(ccy, index) -> IndexFamily (curve layer)<br/>+ MarketConventions beside it (instrument layer)"]
-        CI["CommonInstrument"]
+        CI["Leg<br/>(coupon, principal, observation)"]
         RS2["Swap"]
     end
     subgraph MARKET["Market layer"]
@@ -190,7 +189,7 @@ The observation grid handles coupons with *many* fixings per period. The complem
 one governing fixing per period, possibly on a different cadence than payment — is the
 **reset window** machinery in `instruments/schedules/payment_schedule.py`:
 
-- `CommonInstrument.reset_frequency` decouples the reset cadence from the payment
+- `ObservationConvention.reset_frequency` decouples the reset cadence from the payment
   frequency, and `fixing_type` (`FixingType.Advance` / `Arrears`) says whether the fixing is
   set at the start or the end of its window (in-advance IBOR-style vs in-arrears).
 - The schedule carries per-period `reset_starts` / `reset_ends` columns — the projection
@@ -218,8 +217,8 @@ basis ladders when a term curve shares a SOFR base.
 | Pattern | Where | Why |
 |---|---|---|
 | **Registry + Factory** | `common/registry.py`; `program_registry` keyed `Backend` (whole-portfolio engines); `kernel_registry` keyed `(kernel_id, Backend)` (narrow option kernels); `ConventionRegistry` keyed `(ccy, index)` | Pluggable dispatch; add an engine (a primal-only Rust program, say) or a convention without touching call sites. |
-| **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` and `CommonInstrument` | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. |
-| **Flat leg, schedule truth** | `CommonInstrument.coupon_schedule` | The leg is flat to write (`coupon_type`, `coupon_rate`, `spread`, `cap` ...) and a schedule to price: a supplied `CouponSchedule` tags the leg `coupon_type = Custom` and is used as is, otherwise the flat fields build a one-event schedule at construction. The compiler lowers only the schedule, so the schedule governs step-ups and fixed→float switches. `leg.replace(coupon_rate=...)` rebuilds a derived schedule and keeps a `Custom` one. Amortisation follows the same shape: `amortization` names a generator (`Bullet`, `StraightLine`, `LevelPay`) driven by the window fields, or a supplied `notional_schedule` tags the leg `Custom`; `notional_profile(leg, schedule)` is the one per-period array the compiler reads. |
+| **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` over composed `Leg` terms | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. Products validate their legs. |
+| **One coupon definition** | `Leg.coupon`: a `FixedCoupon`, a `FloatingCoupon` or a dated `CouponSchedule` of them | The same rule is used flat or inside a dated event, so a step-up or fixed→float switch is a schedule, not a separate coupon type. Replacing the coupon replaces the whole rule, dated events included. Balances follow the same pattern: `Principal.amortization` is an `Amortization` rule or a dated `NotionalSchedule`. |
 | **Functor instruments (`Priceable`)** | `instruments/priceable.py`; `swap(market, requests=None)`, `deposit(market)`, `fra(market)`, `future(market)`, `swaption(market)` | An instrument is a standalone calculator routed through the same compile→reprice machinery — compiled once on first call, cached, then repriced per market. Each instrument class resolves its pricer through `pricer_registry` (`compile_instruments`); requests are lenient, so a measure a product does not answer reads `None`. |
 | **Lowering (source → IR → kernel)** | `leg_spec` resolves a leg to `LegSpec`; `compile_portfolio` assembles columns | One authored source of truth (the schedule); `leg_spec` lowers each distinct event once into per-period `CouponTerms` and resolves balances and principal flows, so the columnar form is *derived*, never hand-authored. Principal flows are fixed rows with `rate = period_frac = 1`, so no kernel knows about them. |
 | **Struct-of-arrays (columnar)** | `KernelInputs` | Cache-friendly, vectorizable, and exactly what a numba/rust kernel consumes. Makes piecewise coupons free (a switch is just a varying column). |
@@ -376,55 +375,54 @@ depo = Deposit.spot_deposit(rate=0.0432, tenor="3M", as_of=as_of)      # spot-st
 fra  = Fra.forward_starting(rate=0.0440, start="6M", end="12M", as_of=as_of)  # 6x12 FRA
 
 # sign rides on the notional — positive = receive fixed, negative = pay fixed
-# swap legs -> ['Fixed', 'GeometricAveraged']  (fixed vs compounded-SOFR);  funding_id 'STDCSA'
+# swap legs -> rate kinds ['Fixed', 'Compounded']  (fixed vs compounded SOFR);  funding_id 'STDCSA'
 ```
 
 The **hard layer** is the resolved contract underneath: pure, fully-specified data with no
-curve attached. A `Swap` is *iterable over its legs*, and each leg is a
-`CommonInstrument` you can inspect:
+curve attached. A `Swap` is *iterable over its legs*, and each leg is a validated `Leg` you
+can inspect:
 
 ```python
 recv, pay = list(swap)                 # Swap iterates (receive_leg, pay_leg)
-recv.coupon_type.name                  # 'Fixed'
+recv.coupon.rate_kind.name             # 'Fixed'
 recv.payment_frequency.name            # 'Annually'
-recv.day_count_method.name             # 'Actual360'
+pay.coupon.rate_kind.name              # 'Compounded'
+pay.rate_index                         # CurveKey('USD.SOFR.1D')
 
 # negative notional flips orientation: receive leg becomes the floating leg
 recv_of_pay_fixed = list(Swap.fixed_float_swap(notional=-50e6, rate_index="USD.SOFR.1D", fixed_rate=0.041,
                               tenor="5Y", as_of=as_of))[0]
-recv_of_pay_fixed.coupon_type.name     # 'GeometricAveraged'
+recv_of_pay_fixed.coupon.rate_kind.name  # 'Compounded'
 ```
 
 Every overridable field is an explicit keyword on `fixed_float_swap` (`None` = take the
 convention), routed to the leg it belongs to: `fixed_frequency` / `float_frequency` /
 `fixed_day_count` / `float_day_count`, plus the float-shaping fields (`spread`, `cap`,
 `floor`, `index_floor`, `rate_lookback`, `rate_lockout`). For a leg structure the
-conventions can't express, build the `CommonInstrument` legs directly and construct
-`Swap(...)` — the fully-general escape hatch. `funding_id` (default `STDCSA`) selects the discount curve independently of
-the `rate_index` projection curve.
+conventions can't express, build the `Leg`s directly and construct `Swap(...)`: the
+fully-general escape hatch. `funding_id` (default `STDCSA`) selects the discount curve
+independently of the `rate_index` projection curve.
 
-A leg has two faces. The flat coupon fields above are the simple one; the general one is a
-`CouponSchedule`, which is what the pricer actually reads (the flat fields build a one-event
-schedule when none is given):
+A coupon is one rule for the whole leg or a dated schedule of rules. Editing replaces the whole
+rule, so nothing can be left behind for the pricer to read:
 
 ```python
-from quant_toolkit.finance.dates import Frequency
-from quant_toolkit.finance.instruments.schedules import CouponSchedule, FixedCouponEvent, CompoundedCouponEvent
+from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, FixedCoupon, FloatingCoupon, RateKind
 
-step_up = recv.replace(coupon_schedule=CouponSchedule(events=[
-    FixedCouponEvent(start_date=recv.effective, coupon_rate=0.03),
-    CompoundedCouponEvent(start_date=Date(2029, 6, 3), rate_index="USD.SOFR.1D", spread=0.001),
-]), rate_index="USD.SOFR.1D", reset_frequency=Frequency.Daily, rate_calendar=pay.rate_calendar)
-Swap(receive_leg=step_up, pay_leg=pay, currency="USD", index_name="USD.SOFR.1D")   # fixed 3% then SOFR+10bp
-
-step_up.coupon_type                # CouponType.Custom — the flat type says a schedule was supplied
-recv.replace(coupon_rate=1.0)      # a derived schedule follows the flat field (unit annuity)
-step_up.replace(coupon_rate=0.09)  # a Custom leg's schedule is the coupon; the flat field is ignored
+switch = recv.replace(
+    coupon=CouponSchedule((
+        CouponEvent(recv.effective, FixedCoupon(0.03)),
+        CouponEvent(Date(2029, 6, 3), FloatingCoupon(pay.rate_index, rate_kind=RateKind.Compounded, spread=0.001)),
+    )),
+    observation=pay.observation,       # compounding needs the daily reset grid
+)
+Swap(receive_leg=switch, pay_leg=pay, currency="USD", index_name="USD.SOFR.1D")   # fixed 3% then SOFR+10bp
+switch.is_mixed                        # True: fixed and index-linked periods
+recv.replace(coupon=FixedCoupon(1.0))  # a unit annuity replaces the rule outright
 ```
 
-The [composed leg prototype](leg_prototype.md) handles these edits by replacing the entire
-coupon definition. The [product serialization reset](leg_design.md#product-serialization-reset)
-is planned for the switch to those builders.
+A dated event must start a generated accrual period. The 2029-06-03 anchor is a Sunday and rolls
+with the accrual boundary to Monday; an anchor inside a period is rejected at compilation.
 
 Deposits and FRAs are the same kind of thing — legs, not a second instrument family:
 `Deposit.spot_deposit(...)` is one fixed leg with `PrincipalExchange.Both`, `Fra.forward_starting(...)`
