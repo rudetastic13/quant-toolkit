@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from quant_toolkit.common.object.serializer import serializable, upgrade
+from quant_toolkit.common.object.serializer import serializable
 from quant_toolkit.finance.dates import Date, Term
 from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.resolution.builders import Swap
 
 
-@serializable("Swaption", version=2)
+@serializable("Swaption")
 @dataclass(frozen=True, kw_only=True)
 class Swaption(Priceable):
     """European option on a forward-starting fixed/float swap.
@@ -22,9 +22,9 @@ class Swaption(Priceable):
     Parameters
     ----------
     underlying : Swap
-        One fixed leg against one floating leg.  Its direction is the option's: paying fixed
-        makes a payer, receiving fixed a receiver (see :attr:`payer`).  The fixed coupon is
-        the strike.
+        One fixed leg with a single rate against one wholly floating leg.  Its direction is the
+        option's: paying fixed makes a payer, receiving fixed a receiver (see :attr:`payer`).
+        The fixed rate is the strike; equal dated fixed events qualify.
     expiry : Date
     position : float
         Number of options held: positive is bought, negative is sold.  Scales PV, greeks and
@@ -35,7 +35,8 @@ class Swaption(Priceable):
     Raises
     ------
     ValueError
-        If the underlying is not one fixed leg against one floating leg.
+        If the underlying is not one single-rate fixed leg against one wholly floating leg.
+        A step-up has no single strike, and a fixed-to-floating leg is neither.
     """
 
     underlying: Swap
@@ -44,14 +45,18 @@ class Swaption(Priceable):
     vol_name: str | None = None
 
     def __post_init__(self):
-        floating = [leg.is_floating for leg in self.underlying]
-        if sorted(floating) != [False, True]:
-            raise ValueError("a swaption's underlying must be one fixed leg against one floating leg")
+        legs = list(self.underlying)
+        fixed = [leg for leg in legs if leg.is_fixed and leg.is_constant_coupon]
+        floating = [leg for leg in legs if leg.is_floating]
+        if len(fixed) != 1 or len(floating) != 1:
+            raise ValueError(
+                "a swaption's underlying must be one single-rate fixed leg against one wholly floating leg"
+            )
 
     @property
     def payer(self) -> bool:
         """True for the right to pay fixed: the underlying's pay leg is its fixed leg."""
-        return not self.underlying.pay_leg.is_floating
+        return self.underlying.pay_leg.is_fixed
 
     @classmethod
     def european(
@@ -83,12 +88,3 @@ class Swaption(Priceable):
             fixing_calendar=fixing_calendar,
         )
         return cls(underlying=underlying, expiry=expiry_date, position=float(position), vol_name=vol_name)
-
-
-@upgrade("Swaption", from_version=1)
-def _swaption_1_to_2(doc: dict) -> dict:
-    """v2 drops ``model`` (it follows the resolved vol cube's units) and ``payer`` (it is the
-    underlying's direction; every v1 document was built with the two in agreement)."""
-    doc.pop("model", None)
-    doc.pop("payer", None)
-    return doc

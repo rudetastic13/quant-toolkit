@@ -2,8 +2,10 @@
 import pytest
 
 from quant_toolkit.common.testing import UnitTest
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.dates.enums import DayCountMethod, Frequency
+from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.resolution import Deposit, Fra, Swap, curve_name, funding_curve_name
 
 
@@ -53,9 +55,9 @@ class TestResolutionBuilders(UnitTest):
         self.assertEqual(fixed.day_count_method, DayCountMethod.Thirty360)
         self.assertEqual(floating.payment_frequency, Frequency.Annually)  # convention
         # float shaping lands on the float leg only
-        self.assertEqual(floating.spread, 0.001)
-        self.assertEqual(floating.cap, 0.06)
-        self.assertIsNone(fixed.cap)
+        self.assertEqual(floating.coupon.spread, 0.001)
+        self.assertEqual(floating.coupon.cap, 0.06)
+        self.assertEqual(fixed.coupon, FixedCoupon(0.04))
 
     def test_swap_float_day_count_aligns_with_index(self):
         s = Swap.fixed_float_swap(
@@ -63,16 +65,16 @@ class TestResolutionBuilders(UnitTest):
         )
         floating = s.pay_leg
         self.assertEqual(floating.day_count_method, DayCountMethod.Actual360)
-        self.assertEqual(floating.rate_index, "USD.SOFR.1D")
+        self.assertEqual(floating.rate_index, CurveKey.parse("USD.SOFR.1D"))
 
     def test_term_index_swap_matches_tenor(self):
         s = Swap.fixed_float_swap(
             notional=100.0, rate_index="USD.CME-TERM-SOFR.3M", fixed_rate=0.04, tenor="2Y", as_of=self.as_of
         )
         floating = s.pay_leg
-        self.assertEqual(floating.rate_index, "USD.CME-TERM-SOFR.3M")
+        self.assertEqual(floating.rate_index, CurveKey.parse("USD.CME-TERM-SOFR.3M"))
         self.assertEqual(floating.payment_frequency, Frequency.Quarterly)
-        self.assertEqual(floating.reset_frequency, Frequency.Quarterly)
+        self.assertEqual(floating.observation.reset_frequency, Frequency.Quarterly)
         self.assertEqual(s.index_name, "USD.CME-TERM-SOFR.3M")
         with self.assertRaises(KeyError):  # the family does not publish 2M
             Swap.fixed_float_swap(notional=100.0, rate_index="USD.CME-TERM-SOFR.2M", fixed_rate=0.04, tenor="2Y", as_of=self.as_of)

@@ -30,7 +30,6 @@ if TYPE_CHECKING:
 
 from quant_toolkit.finance.conventions import default_registry
 from quant_toolkit.finance.dates import Date, Term, TermType, add_term
-from quant_toolkit.finance.instruments.enums import CouponType
 from quant_toolkit.finance.instruments.resolution import Deposit, Swap, curve_name
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets import RateGenerator
@@ -535,7 +534,7 @@ def aggregate_portfolio_report(
         value = 0.0 if abs(value) < 0.005 else value
         return f"{value:,.2f}"
 
-    pay_count = sum(s.pay_leg.coupon_type == CouponType.Fixed for s in swaps)
+    pay_count = sum(s.pay_leg.is_fixed for s in swaps)
     print(f"\n=== Randomized {n_swaps}-swap SOFR portfolio — aggregate Numba price and risk ===")
     print(f"  seed                       : {seed}")
     print(f"  receive-fixed / pay-fixed : {n_swaps - pay_count} / {pay_count}")

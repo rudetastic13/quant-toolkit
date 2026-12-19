@@ -8,6 +8,7 @@ from typing import Any, ClassVar, Sequence
 import numpy as np
 
 from quant_toolkit.common.registry import register_with
+from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.priceable import compile_instruments, pricer_registry
 from quant_toolkit.finance.instruments.resolution.swaption import Swaption
 from quant_toolkit.finance.instruments.resolution.resolver import curve_name
@@ -82,12 +83,13 @@ class SwaptionRiskResult:
 
 
 def _unit_fixed_swap(swap):
+    """The underlying with its whole fixed rule replaced by a unit coupon, dated events included."""
     receive = swap.receive_leg
     pay = swap.pay_leg
-    if receive.is_floating:
-        pay = pay.replace(coupon_rate=1.0)
+    if receive.has_floating:
+        pay = pay.replace(coupon=FixedCoupon(1.0))
     else:
-        receive = receive.replace(coupon_rate=1.0)
+        receive = receive.replace(coupon=FixedCoupon(1.0))
     return dataclasses.replace(swap, receive_leg=receive, pay_leg=pay)
 
 
@@ -109,7 +111,7 @@ class SwaptionProgram:
         leg_index = 0
         for option in swaptions:
             for leg, _sign in option.underlying.legs:
-                (float_idx if leg.is_floating else fixed_idx).append(leg_index)
+                (float_idx if leg.has_floating else fixed_idx).append(leg_index)
                 leg_index += 1
         self.position = np.array([option.position for option in swaptions], dtype=np.float64)
         self.fixed_leg = np.asarray(fixed_idx, dtype=np.int64)
@@ -134,10 +136,10 @@ class SwaptionProgram:
         names = []
         as_of = np.datetime64(market.origin, "D")
         for i, option in enumerate(self.swaptions):
-            fixed_leg = next(leg for leg in option.underlying if not leg.is_floating)
+            fixed_leg = next(leg for leg in option.underlying if leg.is_fixed)
             expiry[i] = max((option.expiry.to_numpy() - as_of).astype(int) / 365.0, 0.0)
             tenor[i] = (fixed_leg.maturity.to_numpy() - fixed_leg.effective.to_numpy()).astype(int) / 365.0
-            strike[i] = float(fixed_leg.coupon_rate)
+            strike[i] = fixed_leg.fixed_rate
             names.append(option.vol_name or curve_name(option.underlying.currency, option.underlying.index_name))
         groups = []
         for name in dict.fromkeys(names):

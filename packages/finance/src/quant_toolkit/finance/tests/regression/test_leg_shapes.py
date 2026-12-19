@@ -1,6 +1,6 @@
 """Every coupon shape a leg supports, pinned: structure the engine sees and the numbers it produces.
 
-The shapes mirror ``research/one_leg_examples.py``.  Each is checked two ways:
+Each shape is checked two ways:
 
 - **structure** — period count, rate kinds, observation-grid size, reset windows, and the
   closed-form facts a shape implies (a step-up's rates, an in-advance fixing repeated across
@@ -23,11 +23,18 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.common.testing.expects_loader import ModuleLoader
+from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Roll
 from quant_toolkit.finance.dates.enums import FixingType
-from quant_toolkit.finance.instruments import CommonInstrument, join_legs
-from quant_toolkit.finance.instruments.enums import CouponType
-from quant_toolkit.finance.instruments.schedules import CompoundedCouponEvent, CouponSchedule, FixedCouponEvent
+from quant_toolkit.finance.instruments.leg import (
+    CouponEvent,
+    CouponSchedule,
+    FixedCoupon,
+    FloatingCoupon,
+    Leg,
+    ObservationConvention,
+    Principal,
+)
 from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle
 from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
@@ -43,7 +50,8 @@ AS_OF = Date(2026, 6, 1)
 EFFECTIVE = Date(2026, 6, 3)
 MATURITY = Date(2029, 6, 3)
 JOIN = Date(2028, 6, 3)
-INDEX = "USD.SOFR.1D"
+INDEX = CurveKey.parse("USD.SOFR.1D")
+TERM_1M = CurveKey.parse("USD.CME-TERM-SOFR.1M")  # a monthly compounder needs a term index
 CURVE = "USD.SOFR.1D"
 NOTIONAL = 10_000_000.0
 FIXING_1Y = 0.0435  # the 2025-06-03 print example 3 reads in advance
@@ -62,69 +70,87 @@ def market() -> MarketContext:
     z = np.array([0.0, 0.041, 0.040, 0.039, 0.040, 0.042])
     fixings = HistoricalFixings(dates=np.array(["2025-06-03"], dtype="datetime64[D]"), values=np.array([FIXING_1Y]))
     sofr = YieldCurve.build(dates, np.exp(-z * t), key="USD.SOFR.1D", historical_fixings=fixings)
-    return MarketContext(as_of=AS_OF, curves={sofr.name: sofr, "USD.STDCSA": sofr})
+    # The term key aliases the SOFR curve, so the monthly compounder projects the same rates.
+    return MarketContext(as_of=AS_OF, curves={sofr.name: sofr, str(TERM_1M): sofr, "USD.STDCSA": sofr})
 
 
-def leg(**fields) -> CommonInstrument:
+def leg(coupon, payment_frequency: Frequency, observation=ObservationConvention(), **fields) -> Leg:
     base = dict(
-        effective=EFFECTIVE, maturity=MATURITY, currency="USD", notional=NOTIONAL,
-        day_count_method=DayCountMethod.Actual360, business_day_convention=BDC.ModifiedFollowing,
-        roll_convention=Roll.Empty, pay_calendar="no_holidays",
+        effective=EFFECTIVE,
+        maturity=MATURITY,
+        currency="USD",
+        principal=Principal(NOTIONAL),
+        day_count_method=DayCountMethod.Actual360,
+        business_day_convention=BDC.ModifiedFollowing,
+        roll_convention=Roll.Empty,
+        pay_calendar="no_holidays",
     )
     base.update(fields)
-    return CommonInstrument(**base)
+    built = Leg(coupon=coupon, payment_frequency=payment_frequency, observation=observation, **base)
+    built.validate()
+    return built
 
 
-def one(single: CommonInstrument):
+def one(single: Leg):
     return ((single, 1.0),)
 
 
+DAILY = ObservationConvention(reset_frequency=Frequency.Daily)
+
 SHAPES = {
-    "fixed_semi": one(leg(
-        payment_frequency=Frequency.SemiAnnually, coupon_type=CouponType.Fixed, coupon_rate=0.0425,
-    )),
-    "float_quarterly": one(leg(
-        payment_frequency=Frequency.Quarterly, coupon_type=CouponType.Floating, rate_index=INDEX, spread=0.0015,
-    )),
-    "float_annual_reset_advance_monthly_pay": one(leg(
-        payment_frequency=Frequency.Monthly, reset_frequency=Frequency.Annually, fixing_type=FixingType.Advance,
-        coupon_type=CouponType.Floating, rate_index=INDEX, spread=0.0020,
-    )),
-    "monthly_compounder_quarterly_pay": one(leg(
-        payment_frequency=Frequency.Quarterly, reset_frequency=Frequency.Monthly,
-        lookback_style=LookbackStyle.ObservationShift,
-        coupon_type=CouponType.GeometricAveraged, rate_index=INDEX,
-    )),
-    "daily_compounder_monthly_pay": one(leg(
-        payment_frequency=Frequency.Monthly, reset_frequency=Frequency.Daily,
-        coupon_type=CouponType.GeometricAveraged, rate_index=INDEX, spread=0.0010,
-    )),
-    "daily_average_monthly_pay": one(leg(
-        payment_frequency=Frequency.Monthly, reset_frequency=Frequency.Daily,
-        coupon_type=CouponType.ArithmeticAveraged, rate_index=INDEX, spread=0.0025,
-    )),
-    "step_up_fixed": one(leg(
-        payment_frequency=Frequency.SemiAnnually,
-        coupon_schedule=CouponSchedule(events=[
-            FixedCouponEvent(start_date=EFFECTIVE, coupon_rate=0.03),
-            FixedCouponEvent(start_date=Date(2027, 6, 3), coupon_rate=0.04),
-            FixedCouponEvent(start_date=Date(2028, 6, 3), coupon_rate=0.05),
-        ]),
-    )),
-    "float_capped_floored": one(leg(
-        payment_frequency=Frequency.Quarterly, coupon_type=CouponType.Floating, rate_index=INDEX, spread=0.0030,
-        index_floor=0.0, floor=0.02, cap=0.06,
-    )),
-    "fixed_then_compounded": one(leg(
-        payment_frequency=Frequency.Quarterly, reset_frequency=Frequency.Daily, rate_index=INDEX,
-        coupon_schedule=CouponSchedule(events=[
-            FixedCouponEvent(start_date=EFFECTIVE, coupon_rate=0.035),
-            CompoundedCouponEvent(start_date=Date(2027, 6, 3), rate_index=INDEX, spread=0.0015),
-        ]),
-    )),
-    "joined_monthly_then_quarterly": join_legs(
-        leg(maturity=JOIN, payment_frequency=Frequency.Monthly, coupon_type=CouponType.Fixed, coupon_rate=0.04),
-        leg(effective=JOIN, payment_frequency=Frequency.Quarterly, coupon_type=CouponType.Fixed, coupon_rate=0.04),
+    "fixed_semi": one(leg(FixedCoupon(0.0425), Frequency.SemiAnnually)),
+    "float_quarterly": one(leg(FloatingCoupon(INDEX, spread=0.0015), Frequency.Quarterly)),
+    "float_annual_reset_advance_monthly_pay": one(
+        leg(
+            FloatingCoupon(INDEX, spread=0.0020),
+            Frequency.Monthly,
+            ObservationConvention(reset_frequency=Frequency.Annually, fixing_type=FixingType.Advance),
+        )
+    ),
+    "monthly_compounder_quarterly_pay": one(
+        leg(
+            FloatingCoupon(TERM_1M, rate_kind=RateKind.Compounded),
+            Frequency.Quarterly,
+            ObservationConvention(reset_frequency=Frequency.Monthly, lookback_style=LookbackStyle.ObservationShift),
+        )
+    ),
+    "daily_compounder_monthly_pay": one(
+        leg(FloatingCoupon(INDEX, rate_kind=RateKind.Compounded, spread=0.0010), Frequency.Monthly, DAILY)
+    ),
+    "daily_average_monthly_pay": one(
+        leg(FloatingCoupon(INDEX, rate_kind=RateKind.Averaged, spread=0.0025), Frequency.Monthly, DAILY)
+    ),
+    "step_up_fixed": one(
+        leg(
+            CouponSchedule(
+                (
+                    CouponEvent(EFFECTIVE, FixedCoupon(0.03)),
+                    CouponEvent(Date(2027, 6, 3), FixedCoupon(0.04)),
+                    CouponEvent(Date(2028, 6, 3), FixedCoupon(0.05)),
+                )
+            ),
+            Frequency.SemiAnnually,
+        )
+    ),
+    "float_capped_floored": one(
+        leg(FloatingCoupon(INDEX, spread=0.0030, index_floor=0.0, floor=0.02, cap=0.06), Frequency.Quarterly)
+    ),
+    "fixed_then_compounded": one(
+        leg(
+            CouponSchedule(
+                (
+                    CouponEvent(EFFECTIVE, FixedCoupon(0.035)),
+                    CouponEvent(Date(2027, 6, 3), FloatingCoupon(INDEX, rate_kind=RateKind.Compounded, spread=0.0015)),
+                )
+            ),
+            Frequency.Quarterly,
+            DAILY,
+        )
+    ),
+    # Two legs back to back in one instrument: monthly dating for two years, then quarterly.
+    "joined_monthly_then_quarterly": (
+        (leg(FixedCoupon(0.04), Frequency.Monthly, maturity=JOIN), 1.0),
+        (leg(FixedCoupon(0.04), Frequency.Quarterly, effective=JOIN), 1.0),
     ),
 }
 
@@ -222,11 +248,6 @@ class TestLegShapes(UnitTest):
         ]
         np.testing.assert_allclose(joined.leg_pv, pieces, rtol=1e-12)
         self.assertAlmostEqual(joined.pv, sum(pieces), places=6)
-
-    def test_join_must_abut(self):
-        with self.assertRaisesRegex(ValueError, "abut"):
-            join_legs(leg(maturity=JOIN, payment_frequency=Frequency.Monthly),
-                      leg(effective=Date(2028, 7, 3), payment_frequency=Frequency.Quarterly))
 
     # -- numbers ------------------------------------------------------------------------
 

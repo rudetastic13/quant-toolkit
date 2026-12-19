@@ -6,6 +6,7 @@ import numpy as np
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
+from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.resolution import Deposit, SofrFuture, Swap, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -39,10 +40,11 @@ class TestCouponMeasures(UnitTest):
             notional=notional, rate_index="USD.SOFR.1D", fixed_rate=rate, tenor="5Y", as_of=self.as_of
         )
 
-    def _with_fixed_leg(self, swap, **changes):
-        if swap.receive_leg.is_floating:
-            return dataclasses.replace(swap, pay_leg=swap.pay_leg.replace(**changes))
-        return dataclasses.replace(swap, receive_leg=swap.receive_leg.replace(**changes))
+    def _with_fixed_leg(self, swap, edit):
+        """The swap with ``edit(leg)`` applied to its fixed leg."""
+        if swap.receive_leg.is_fixed:
+            return dataclasses.replace(swap, receive_leg=edit(swap.receive_leg))
+        return dataclasses.replace(swap, pay_leg=edit(swap.pay_leg))
 
     def test_pv01_is_the_pv_change_for_one_bp_of_coupon(self):
         for notional in (10e6, -10e6):
@@ -59,14 +61,17 @@ class TestCouponMeasures(UnitTest):
 
     def test_principal_exchange_does_not_enter_the_annuity(self):
         plain = self._swap()
-        exchanged = self._with_fixed_leg(plain, principal_exchange=PrincipalExchange.Final)
+        exchanged = self._with_fixed_leg(
+            plain, lambda leg: leg.replace(principal=dataclasses.replace(leg.principal, exchange=PrincipalExchange.Final))
+        )
         a, b = plain(self.market, REQUESTS), exchanged(self.market, REQUESTS)
         self.assertNotAlmostEqual(a.pv, b.pv, delta=1.0)                      # the principal flow is priced
         np.testing.assert_allclose(b.get("pv01"), a.get("pv01"), rtol=1e-12)  # but is not a coupon
         self.assertEqual(int(b.cashflows.is_principal.sum()), 1)
         self.assertEqual(int(a.cashflows.is_principal.sum()), 0)
         par = b.get("par_coupon")[0]
-        self.assertAlmostEqual(self._with_fixed_leg(exchanged, coupon_rate=par)(self.market).pv, 0.0, delta=1e-6)
+        at_par = self._with_fixed_leg(exchanged, lambda leg: leg.replace(coupon=FixedCoupon(par)))
+        self.assertAlmostEqual(at_par(self.market).pv, 0.0, delta=1e-6)
 
     def test_deposit_reports_its_coupon_not_its_principal(self):
         deposit = Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
@@ -90,11 +95,12 @@ class TestCouponMeasures(UnitTest):
         self.assertEqual(self._swap()(self.market).extras, {})
         self.assertLessEqual({"pv01", "annuity", "par_coupon"}, set(self._swap().requests()))
 
-    def test_replace_keeps_a_flat_leg_flat(self):
-        # a non-coupon replace must not freeze the derived schedule: a later coupon change still applies
-        leg = self._swap().receive_leg.replace(principal_exchange=PrincipalExchange.Final)
-        self.assertEqual(leg.coupon_type, self._swap().receive_leg.coupon_type)
-        self.assertEqual(leg.replace(coupon_rate=0.05).coupon_schedule.events[0].coupon_rate, 0.05)
+    def test_a_coupon_change_after_another_edit_still_applies(self):
+        # regression: on the old flat leg, an earlier replace froze the coupon the pricer read
+        fixed = self._swap().receive_leg
+        leg = fixed.replace(principal=dataclasses.replace(fixed.principal, exchange=PrincipalExchange.Final))
+        self.assertEqual(leg.coupon, fixed.coupon)
+        self.assertEqual(leg.replace(coupon=FixedCoupon(0.05)).fixed_rate, 0.05)
 
 
 class TestDv01(UnitTest):

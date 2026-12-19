@@ -5,8 +5,9 @@ Three tiers, composed bottom-up:
 - :class:`IndexFamily` (``rate_index.py``) — the index itself: projection day count,
   fixing calendar, fixing style, published tenors.
 - Leg conventions — :class:`FixedLegConventions` / :class:`FloatLegConventions`: the
-  standard shape of one leg.  Field names mirror ``CommonInstrument`` so applying a leg
-  convention to a leg is a straight field-for-field mapping.
+  standard shape of one leg.  Product factories map these fields onto a ``Leg``: dating
+  terms onto the leg, ``coupon_type`` onto the coupon's ``RateKind``, fixing terms onto its
+  ``ObservationConvention``.
 - Product conventions — :class:`SwapConventions`, :class:`DepositConventions`,
   :class:`FraConventions`: leg conventions plus product-level dating (spot lag).
 

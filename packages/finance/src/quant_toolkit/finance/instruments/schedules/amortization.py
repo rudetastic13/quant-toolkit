@@ -1,14 +1,16 @@
-"""Amortisation: what a leg has outstanding over each accrual period.
+"""Balance calculations: what a leg has outstanding over each accrual period, and the principal cash.
 
-Two ways to say it, one truth the compiler reads (the per-period notional array):
+A leg states its balances one of two ways (``Principal.amortization`` on the composed leg):
 
-- **Generated** (``StraightLine``, ``LevelPay``): computed here from the leg's amortisation
-  window — ``amort_start`` (interest-only before it), ``amort_end`` (the balloon date: whatever
-  is outstanding is repaid there, and it may precede maturity), ``amortization_term`` (the
-  horizon the schedule is solved on; longer than the window leaves a balloon) and
-  ``principal_frequency`` (the coupon frequency or a slower multiple of it).
-- **Custom** (:class:`NotionalSchedule`): dated events saying "from this accrual period the
-  outstanding is X" — known curtailments, a seasoned loan's actual history.
+- **Generated** (``StraightLine``, ``LevelPay``): :func:`generated_balances` solves them from the
+  amortization window. ``start`` ends the interest-only period, ``end`` is the balloon date
+  (whatever is outstanding is repaid there, possibly before maturity), ``term`` is the horizon the
+  payments are sized on (longer than the window leaves a balloon), and ``frequency`` is the
+  principal frequency (the coupon frequency or a slower multiple of it).
+- **Dated** (``NotionalSchedule``): :func:`dated_balances` reads events saying "from this accrual
+  period the outstanding is X": known curtailments, a seasoned loan's actual history.
+
+:func:`principal_flows` turns a balance profile into principal cash under ``PrincipalExchange``.
 
 A level payment is re-solved only when the coupon rate changes (a fixed step-up here; an ARM
 reset in general), from the balance then outstanding over the remaining horizon, and held until
@@ -19,15 +21,11 @@ not a compile-time column; that stage is not built yet, so ``LevelPay`` on a flo
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import numpy as np
 
-from quant_toolkit.common.object.serializer import serializable
 from quant_toolkit.finance.dates import BDC, Date, Frequency, Term
 from quant_toolkit.finance.dates.utils import add_term
 from quant_toolkit.finance.instruments.enums import AmortizationType, PrincipalExchange
-from quant_toolkit.finance.instruments.schedules.base_schedule import BaseEvent, BaseSchedule
 from quant_toolkit.finance.instruments.schedules.payment_schedule import (
     PaymentSchedule,
     build_payment_schedule,
@@ -36,39 +34,6 @@ from quant_toolkit.finance.instruments.schedules.payment_schedule import (
 
 FloatArray = np.ndarray
 DateArray = np.ndarray
-
-
-@serializable("NotionalEvent")
-@dataclass
-class NotionalEvent(BaseEvent):
-    """From the accrual period starting on ``start_date``, ``notional`` is outstanding."""
-
-    notional: float = 0.0
-
-
-@serializable("NotionalSchedule")
-@dataclass
-class NotionalSchedule(BaseSchedule):
-    """Dated outstanding notionals; periods before the first event carry the leg's face."""
-
-    events: list[NotionalEvent] = field(default_factory=list)
-
-    def profile(self, accrual_starts: DateArray, face: float) -> FloatArray:
-        """Outstanding notional over each accrual period.
-
-        Parameters
-        ----------
-        accrual_starts : ndarray of datetime64[D], shape (n_periods,)
-        face : float
-            Outstanding before the first event.
-
-        Returns
-        -------
-        ndarray of float64, shape (n_periods,)
-        """
-        dates = np.array([event.start_date.to_numpy() for event in self.events], dtype="datetime64[D]")
-        values = np.array([float(event.notional) for event in self.events])
-        return dated_balances(dates, values, face, accrual_starts)
 
 
 def dated_balances(anchors: DateArray, balances: FloatArray, face: float, accrual_starts: DateArray) -> FloatArray:
@@ -132,51 +97,6 @@ def principal_flows(
     return np.concatenate(dates), np.concatenate(amounts)
 
 
-def notional_profile(leg, schedule: PaymentSchedule) -> FloatArray:
-    """The legacy leg's outstanding notional over each period of its payment schedule.
-
-    Parameters
-    ----------
-    leg : CommonInstrument
-    schedule : PaymentSchedule
-        The leg's own accrual grid.
-
-    Returns
-    -------
-    ndarray of float64, shape (n_periods,)
-
-    Raises
-    ------
-    ValueError
-        If a principal date does not fall on a coupon payment date.
-    NotImplementedError
-        For ``LevelPay`` on a leg with a floating coupon segment.
-    """
-    face = float(leg.notional)
-    kind = leg.amortization
-    if kind is AmortizationType.Bullet:
-        return np.full(schedule.n_periods, face)
-    if kind is AmortizationType.Custom:
-        return leg.notional_schedule.profile(schedule.accrual_starts, face)
-    anchors = rates = None
-    if kind is AmortizationType.LevelPay:
-        events = leg.coupon_schedule.events
-        anchors = np.array([event.start_date.to_numpy() for event in events], dtype="datetime64[D]")
-        rates = np.array([np.nan if event.coupon_type.is_floating else float(event.coupon_rate) for event in events])
-    return generated_balances(
-        leg,
-        schedule,
-        face,
-        kind,
-        start=leg.amort_start,
-        end=leg.amort_end,
-        term=leg.amortization_term,
-        frequency=leg.principal_frequency,
-        coupon_anchors=anchors,
-        coupon_rates=rates,
-    )
-
-
 def generated_balances(
     grid,
     schedule: PaymentSchedule,
@@ -194,7 +114,7 @@ def generated_balances(
 
     Parameters
     ----------
-    grid : Leg or CommonInstrument
+    grid : Leg
         Supplies the effective and maturity dates, payment frequency, day count,
         business-day convention, payment calendar, roll and direction.
     schedule : PaymentSchedule

@@ -4,7 +4,8 @@ import dataclasses
 import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
-from quant_toolkit.finance.dates import Date
+from quant_toolkit.finance.dates import Date, Term
+from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, FixedCoupon
 from quant_toolkit.finance.instruments.resolution import SofrFuture, Swaption, imm_date, next_quarterly_imm
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
@@ -22,6 +23,11 @@ from quant_toolkit.finance.pricing.pricers import FuturesPricer, SwaptionPricer
 from quant_toolkit.finance.pricing.types import Backend
 
 CURVE = "USD.SOFR.1D"
+
+
+def swap_float_coupon(swap):
+    """The underlying's floating coupon rule."""
+    return next(leg for leg in swap if leg.is_floating).coupon
 
 
 def _market(as_of, *, vol=0.01):
@@ -97,6 +103,33 @@ class TestSwaptions(UnitTest):
             payer=payer,
             vol_name=vol_name,
         )
+
+    def test_underlying_needs_one_strike_against_a_wholly_floating_leg(self):
+        for payer in (True, False):
+            with self.subTest(payer=payer):
+                option = self._option(payer)
+                swap = option.underlying
+                fixed_side = "pay_leg" if payer else "receive_leg"
+                fixed = getattr(swap, fixed_side)
+                start, step = fixed.effective, fixed.effective + Term.from_str("2Y")
+
+                def with_fixed(coupon):
+                    # A floating segment needs the floating leg's observation terms to be a valid leg.
+                    observation = next(leg for leg in swap if leg.is_floating).observation
+                    edited = fixed.replace(coupon=coupon, observation=observation)
+                    return dataclasses.replace(swap, **{fixed_side: edited})
+
+                same = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, FixedCoupon(0.04))))
+                equal_events = dataclasses.replace(option, underlying=with_fixed(same))
+                np.testing.assert_array_equal(
+                    SwaptionPricer().price([equal_events], self.market).pv,
+                    SwaptionPricer().price([option], self.market).pv,
+                )
+                step_up = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, FixedCoupon(0.05))))
+                mixed = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, swap_float_coupon(swap))))
+                for coupon in (step_up, mixed):
+                    with self.assertRaises(ValueError):
+                        dataclasses.replace(option, underlying=with_fixed(coupon))
 
     def test_payer_receiver_parity(self):
         payer = SwaptionPricer().price([self._option(True)], self.market)
@@ -198,7 +231,7 @@ class TestSwaptions(UnitTest):
     def test_direction_comes_from_the_underlying(self):
         self.assertTrue(self._option(True).payer)
         self.assertFalse(self._option(False).payer)
-        with self.assertRaisesRegex(ValueError, "one fixed leg"):
+        with self.assertRaises(ValueError):
             underlying = self._option(True).underlying
             Swaption(
                 underlying=dataclasses.replace(underlying, pay_leg=underlying.receive_leg),

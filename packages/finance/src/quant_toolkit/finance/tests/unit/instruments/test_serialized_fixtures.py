@@ -3,6 +3,9 @@
 One file per ``(stable name, version)`` ever shipped lives in ``expects/serialized``.  Files are
 never edited: a version bump adds ``Name.v<N>.json`` and keeps the old ones, and every file must
 still load with the current code and equal the object built from the same inputs today.
+
+The composed products restarted at version 1 when they moved onto ``Leg`` (the one-time product
+serialization reset in ``docs/leg_design.md``).
 """
 
 import json
@@ -11,11 +14,10 @@ from pathlib import Path
 from quant_toolkit.common.object import Serializable
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.conventions import CurveKey
-from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
-from quant_toolkit.finance.instruments import AmortizationType, CommonInstrument, leg
+from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
+from quant_toolkit.finance.instruments import AmortizationType, leg
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
 from quant_toolkit.finance.instruments.resolution import Deposit, Fra, SofrFuture, Swap, Swaption
-from quant_toolkit.finance.instruments.schedules import CompoundedCouponEvent, CouponSchedule, FixedCouponEvent
 
 FIXTURES = Path(__file__).parent / "expects" / "serialized"
 AS_OF = Date(2026, 6, 1)
@@ -79,27 +81,6 @@ def _today() -> dict[str, Serializable]:
         "Swaption": Swaption.european(
             notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
         ),
-        "CommonInstrument": CommonInstrument(
-            effective=AS_OF,
-            maturity=Date(2031, 6, 1),
-            currency="USD",
-            notional=1e6,
-            payment_frequency=Frequency.Quarterly,
-            day_count_method=DayCountMethod.Actual360,
-            business_day_convention=BDC.ModifiedFollowing,
-            rate_index="USD.SOFR.1D",
-            reset_frequency=Frequency.Daily,
-            principal_exchange=PrincipalExchange.Final,
-            amortization=AmortizationType.StraightLine,
-            amort_start=Date(2027, 6, 1),
-            principal_frequency=Frequency.Annually,
-            coupon_schedule=CouponSchedule(
-                events=[
-                    FixedCouponEvent(start_date=AS_OF, coupon_rate=0.03),
-                    CompoundedCouponEvent(start_date=Date(2028, 6, 1), rate_index="USD.SOFR.1D", spread=0.001),
-                ]
-            ),
-        ),
     }
 
 
@@ -128,13 +109,4 @@ class TestSerializedFixtures(UnitTest):
             name for name, cls in _types.all().items() if cls.__module__.startswith("quant_toolkit.finance.")
         }
         frozen = {p.stem.split(".v")[0] for p in FIXTURES.glob("*.v*.json")}
-        events = {
-            "FixedCouponEvent",
-            "FloatingCouponEvent",
-            "AveragedCouponEvent",
-            "CompoundedCouponEvent",
-            "CouponSchedule",
-            "NotionalEvent",
-            "NotionalSchedule",
-        }  # frozen inside the CommonInstrument document
-        self.assertEqual(finance_types - events, frozen)
+        self.assertEqual(finance_types, frozen)

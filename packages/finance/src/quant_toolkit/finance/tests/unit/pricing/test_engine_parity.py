@@ -12,7 +12,6 @@ import numpy as np
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import CouponType, MarginTreatment
-from quant_toolkit.finance.instruments.schedules import AveragedCouponEvent, CompoundedCouponEvent, CouponSchedule
 from quant_toolkit.finance.instruments.resolution import Swap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -44,15 +43,10 @@ def _swap(shape, coupon_type, margin):
     swap = Swap.fixed_float_swap(
         notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="3Y", as_of=AS_OF, **shape
     )
-    event_type = CompoundedCouponEvent if coupon_type == CouponType.GeometricAveraged else AveragedCouponEvent
 
     def with_margin(leg):
-        old = leg.coupon_schedule.events[0]
-        event = event_type(
-            start_date=old.start_date, rate_index=old.rate_index, spread=old.spread,
-            index_floor=old.index_floor, cap=old.cap, floor=old.floor, margin_treatment=margin,
-        )
-        return leg.replace(coupon_schedule=CouponSchedule(events=[event]))
+        coupon = dataclasses.replace(leg.coupon, rate_kind=coupon_type.rate_kind, margin_treatment=margin)
+        return leg.replace(coupon=coupon)
 
     legs = [with_margin(leg) if leg.is_floating else leg for leg in swap]
     return dataclasses.replace(swap, receive_leg=legs[0], pay_leg=legs[1])

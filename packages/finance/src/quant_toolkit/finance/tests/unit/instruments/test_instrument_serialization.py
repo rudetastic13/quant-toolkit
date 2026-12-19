@@ -66,9 +66,11 @@ class TestInstrumentSerialization(UnitTest):
         self.assertNotIn("_program", doc)
         self.assertEqual(set(doc) - {"__type__", "__version__"}, {"receive_leg", "pay_leg", "currency", "index_name", "funding_id"})
 
-    def test_a_derived_coupon_schedule_is_rebuilt_on_load_not_stored(self):
+    def test_legs_are_stored_as_composed_terms(self):
         doc = self.swap.serialize()
-        self.assertNotIn("coupon_schedule", doc["receive_leg"])   # flat leg: schedule derives from the flat fields
-        self.assertNotIn("notional_schedule", doc["receive_leg"])
+        for side in ("receive_leg", "pay_leg"):
+            self.assertEqual(doc[side]["__type__"], "Leg")
+            self.assertIn(doc[side]["coupon"]["__type__"], {"FixedCoupon", "FloatingCoupon"})
+            self.assertEqual(doc[side]["principal"]["__type__"], "Principal")
         back = Swap.deserialize(doc)
-        self.assertEqual(back.receive_leg.coupon_schedule, self.swap.receive_leg.coupon_schedule)
+        self.assertEqual((back.receive_leg, back.pay_leg), (self.swap.receive_leg, self.swap.pay_leg))

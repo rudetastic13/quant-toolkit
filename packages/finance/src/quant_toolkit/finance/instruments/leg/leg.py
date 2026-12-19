@@ -6,11 +6,9 @@ from typing import Self
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Direction, Frequency, Roll, Term
-from quant_toolkit.finance.instruments.common_instrument import CommonInstrument
 from quant_toolkit.finance.instruments.enums import RateKind
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
-from ._adapter import to_common_instrument
 from .amortization import Amortization
 from .coupon import Coupon, FixedCoupon, FloatingCoupon
 from .observation import ObservationConvention
@@ -46,9 +44,8 @@ class Leg(CommonObject):
     Call validate() on the assembled leg or collect it in a product validation.
     Construction and replacement defer checks. Dates and terms are shared
     by reference and must be treated as read-only.
-    Payment grid alignment belongs to compilation. ``leg_spec`` validates the leg,
-    then checks dated events against the generated accrual grid. The temporary
-    legacy adapter validates before constructing a CommonInstrument.
+    Payment grid alignment belongs to compilation: products validate their legs,
+    and ``leg_spec`` checks dated events against the generated accrual grid.
 
     Examples
     --------
@@ -379,8 +376,3 @@ class Leg(CommonObject):
     def replace(self, **changes: object) -> Self:
         """Return a copy with the supplied terms. Validate when composition is complete."""
         return replace(self, **changes)
-
-    def to_common_instrument(self) -> CommonInstrument:
-        """Build a fresh legacy contract for existing product constructors and pricers."""
-        self.validate()
-        return to_common_instrument(self)

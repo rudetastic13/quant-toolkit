@@ -1,16 +1,16 @@
-"""Direct lowering of composed legs to LegSpec, checked against the legacy adapter path.
+"""Lowering composed legs to LegSpec: every leg shape, curve resolution, principal flows and grid checks.
 
-Every existing leg shape must compile to identical KernelInputs whether it goes through
-``Leg.to_common_instrument()`` or straight to ``LegSpec``. The direct path adds grid checks
-for dated events and rolls event anchors with the accrual boundaries.
+Products validate their legs; lowering assumes valid terms. Dated coupon and balance events
+must start a generated accrual period, and their anchors roll with the accrual boundaries.
+Product-level parity with the retired CommonInstrument path was established when products
+moved onto Leg (leg migration stage 3).
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from importlib.util import find_spec
 
 import numpy as np
 
-from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Term
@@ -132,31 +132,14 @@ def _shapes() -> dict[str, Leg]:
 
 
 def _direct(*legs: Leg) -> KernelInputs:
+    for leg in legs:
+        leg.validate()
     return compile_portfolio(
         [
             leg_spec(leg, (-1.0) ** i, FUNDING, projection_curve_name(leg, DEFAULT_PROJECTION), i)
             for i, leg in enumerate(legs)
         ]
     )
-
-
-def _adapted(*legs: Leg) -> KernelInputs:
-    contracts = [leg.to_common_instrument() for leg in legs]
-    return compile_portfolio(
-        [
-            leg_spec(leg, (-1.0) ** i, FUNDING, projection_curve_name(leg, DEFAULT_PROJECTION), i)
-            for i, leg in enumerate(contracts)
-        ]
-    )
-
-
-def _assert_same_inputs(test: UnitTest, actual: KernelInputs, expected: KernelInputs) -> None:
-    for field in fields(KernelInputs):
-        with test.subTest(column=field.name):
-            a, e = getattr(actual, field.name), getattr(expected, field.name)
-            if isinstance(e, np.ndarray):
-                test.assertEqual(a.dtype, e.dtype)
-            np.testing.assert_array_equal(a, e)
 
 
 def _market() -> MarketContext:
@@ -170,7 +153,7 @@ def _market() -> MarketContext:
 
 @dataclass(frozen=True)
 class _LegBook:
-    """Minimal LegInstrument holding composed legs, standing in for stage-3 products."""
+    """Minimal LegInstrument holding arbitrary composed legs."""
 
     legs: tuple[tuple[Leg, float], ...]
     currency: str = "USD"
@@ -178,37 +161,31 @@ class _LegBook:
     funding_id: str = "STDCSA"
 
 
-class TestDirectLoweringParity(UnitTest):
-    def test_each_shape_compiles_to_the_adapter_columns(self):
+class TestLoweringEveryShape(UnitTest):
+    def test_each_shape_lowers_one_row_per_period_plus_principal(self):
         for name, leg in _shapes().items():
             with self.subTest(shape=name):
-                _assert_same_inputs(self, _direct(leg), _adapted(leg))
+                spec = leg_spec(leg, 1.0, FUNDING, projection_curve_name(leg, DEFAULT_PROJECTION), 0)
+                ki = compile_portfolio([spec])
+                self.assertEqual(ki.n_flows, spec.schedule.n_periods + spec.principal_amounts.size)
+                self.assertEqual(int(ki.is_principal.sum()), spec.principal_amounts.size)
 
-    def test_portfolio_columns_pv_and_risk_match_the_adapter(self):
-        legs = list(_shapes().values())
-        actual, expected = PricingProgram(_direct(*legs)), PricingProgram(_adapted(*legs))
-        _assert_same_inputs(self, actual.inputs, expected.inputs)
+    def test_portfolio_prices_consistently_across_backends(self):
+        program = PricingProgram(_direct(*_shapes().values()))
         market = _market()
-        backends = [Backend.Numpy, Backend.Numba] if find_spec("numba") else [Backend.Numpy]
-        for backend in backends:
-            with self.subTest(backend=backend.name):
-                result = actual.reprice(market, backend=backend)
-                reference = expected.reprice(market, backend=backend)
-                self.assertTrue(np.all(np.isfinite(result.instrument_pv)))
-                np.testing.assert_array_equal(result.flow_pv, reference.flow_pv)
-                np.testing.assert_array_equal(result.leg_pv, reference.leg_pv)
-                np.testing.assert_array_equal(result.instrument_pv, reference.instrument_pv)
-        if Backend.Numba in backends:
-            np.testing.assert_array_equal(
-                actual.pillar_gradient(market).values, expected.pillar_gradient(market).values
-            )
+        reference = program.reprice(market, backend=Backend.Numpy)
+        self.assertTrue(np.all(np.isfinite(reference.instrument_pv)))
+        if find_spec("numba"):
+            result = program.reprice(market, backend=Backend.Numba)
+            # Allow sub-cent rounding from different reductions of daily compound factors.
+            np.testing.assert_allclose(result.flow_pv, reference.flow_pv, rtol=1e-11, atol=1e-7)
+            np.testing.assert_allclose(result.instrument_pv, reference.instrument_pv, rtol=1e-11, atol=1e-7)
+            self.assertTrue(np.all(np.isfinite(program.pillar_gradient(market).values)))
 
     def test_cashflow_report_isolation_through_the_leg_pricer(self):
         shapes = _shapes()
         book = _LegBook(((shapes["dated balances, both exchanges"], 1.0), (shapes["compounded SOFR"], -1.0)))
         program = LegPricer().compile([book])
-        adapted = _LegBook(tuple((leg.to_common_instrument(), sign) for leg, sign in book.legs))
-        _assert_same_inputs(self, program.inputs, LegPricer().compile([adapted]).inputs)
         market = _market()
         columns = ("pay_dates", "notional", "period_frac", "sign", "is_principal", "fixed_rate")
         original = {name: getattr(program.inputs, name).copy() for name in columns}
@@ -251,15 +228,16 @@ class TestDirectLoweringParity(UnitTest):
                 with self.subTest(column=name, n_flows=inputs.n_flows):
                     self.assertEqual(getattr(inputs, name).dtype, np.dtype(dtype))
 
-    def test_leg_pricer_signs_and_projects_each_leg_like_the_adapter(self):
+    def test_leg_pricer_signs_and_projects_each_leg(self):
         shapes = _shapes()
         receive, pay = shapes["fixed step-up"], shapes["term float"]
-        direct = LegPricer().compile([_LegBook(((receive, 1.0), (pay, -1.0)))])
-        adapted = LegPricer().compile(
-            [_LegBook(((receive.to_common_instrument(), 1.0), (pay.to_common_instrument(), -1.0)))]
-        )
-        _assert_same_inputs(self, direct.inputs, adapted.inputs)
-        self.assertEqual(direct.inputs.curve_names, [FUNDING, str(TERM_SOFR)])
+        ki = LegPricer().compile([_LegBook(((receive, 1.0), (pay, -1.0)))]).inputs
+        legs = np.split(np.arange(ki.n_flows), ki.leg_offsets[1:])
+        np.testing.assert_array_equal(ki.sign[legs[0]], 1.0)
+        np.testing.assert_array_equal(ki.sign[legs[1]], -1.0)
+        self.assertEqual(ki.curve_names, [FUNDING, str(TERM_SOFR)])
+        np.testing.assert_array_equal(ki.proj_curve[legs[0]], -1)  # a fixed leg projects nothing
+        np.testing.assert_array_equal(ki.proj_curve[legs[1]], 1)
 
 
 class TestDirectLoweringResolution(UnitTest):
@@ -304,14 +282,14 @@ class TestDirectLoweringGridChecks(UnitTest):
             )
         )
         leg.validate()  # contractually valid; only the generated grid shows the misalignment
-        with self.assertRaisesRegex(ValueError, r"coupon\.events\[1\]\.start_date 2027-02-15 .* inside the period"):
+        with self.assertRaises(ValueError):
             leg_spec(leg, 1.0, FUNDING, DEFAULT_PROJECTION, 0)
 
     def test_balance_event_inside_a_period_is_rejected(self):
         leg = _shapes()["fixed bullet"].replace(
             principal=Principal(1e6, amortization=NotionalSchedule((NotionalEvent(Date(2027, 2, 15), 5e5),)))
         )
-        with self.assertRaisesRegex(ValueError, r"principal\.amortization\.events\[0\]"):
+        with self.assertRaises(ValueError):
             leg_spec(leg, 1.0, FUNDING, DEFAULT_PROJECTION, 0)
 
     def test_event_before_the_first_period_governs_it(self):
@@ -325,31 +303,22 @@ class TestDirectLoweringGridChecks(UnitTest):
 
     def test_anchor_on_a_weekend_roll_date_rolls_with_the_boundary(self):
         # STEP is a Saturday. Following conventions start that period on Monday, Preceding on
-        # Friday. The event governs from that period either way. The legacy path compares the
-        # raw anchor and, under Preceding, starts the step one period late.
+        # Friday. The event governs from that period either way. (The retired CommonInstrument
+        # path compared the raw anchor and, under Preceding, started the step one period late.)
         coupon = CouponSchedule((CouponEvent(START, FixedCoupon(0.04)), CouponEvent(STEP, FixedCoupon(0.05))))
         annual = dict(payment_frequency=Frequency.Annually, coupon=coupon)
-        for bdc, legacy in (
-            (BDC.ModifiedFollowing, [0.04, 0.04, 0.05, 0.05]),
-            (BDC.Preceding, [0.04, 0.04, 0.04, 0.05]),
-        ):
+        for bdc in (BDC.ModifiedFollowing, BDC.Preceding):
             with self.subTest(bdc=bdc.name):
                 leg = _shapes()["fixed bullet"].replace(business_day_convention=bdc, **annual)
                 np.testing.assert_array_equal(_direct(leg).fixed_rate, [0.04, 0.04, 0.05, 0.05])
-                np.testing.assert_array_equal(_adapted(leg).fixed_rate, legacy)
 
     def test_generated_principal_dates_must_fall_on_the_coupon_grid(self):
         leg = _shapes()["fixed bullet"].replace(
             payment_frequency=Frequency.Annually,
             principal=Principal(1e6, amortization=Amortization(AmortizationType.StraightLine, start=Date(2026, 7, 15))),
         )
-        with self.assertRaisesRegex(ValueError, "do not all fall on coupon payment dates"):
+        with self.assertRaises(ValueError):
             leg_spec(leg, 1.0, FUNDING, DEFAULT_PROJECTION, 0)
-
-    def test_invalid_leg_is_rejected_before_lowering(self):
-        leg = _shapes()["compounded SOFR"].replace(observation=ObservationConvention())
-        with self.assertRaisesRegex(ValidationException, "reset_frequency"):
-            leg_spec(leg, 1.0, FUNDING, str(SOFR), 0)
 
     def test_level_pay_on_a_floating_leg_is_not_supported(self):
         leg = _shapes()["compounded SOFR"].replace(

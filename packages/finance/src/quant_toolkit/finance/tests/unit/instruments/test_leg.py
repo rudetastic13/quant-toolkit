@@ -1,4 +1,4 @@
-"""Composed leg contracts, editing semantics and parity through the existing compiler."""
+"""Composed leg contracts, editing semantics, validation and what they compile to."""
 
 from dataclasses import FrozenInstanceError, fields, replace
 from importlib.util import find_spec
@@ -9,7 +9,7 @@ from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, Term
-from quant_toolkit.finance.instruments import AmortizationType, CommonInstrument, CouponType, PrincipalExchange
+from quant_toolkit.finance.instruments import AmortizationType, CouponType, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
     Amortization,
     CouponEvent,
@@ -23,7 +23,6 @@ from quant_toolkit.finance.instruments.leg import (
     NotionalEvent,
     NotionalSchedule,
 )
-from quant_toolkit.finance.instruments.schedules import FixedCouponEvent
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType, MarginTreatment
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -47,7 +46,10 @@ TERMS = dict(
 )
 
 
-def _program(*legs: CommonInstrument) -> PricingProgram:
+def _program(*legs: Leg) -> PricingProgram:
+    """Compile validated legs, one instrument each, as a product would hand them over."""
+    for leg in legs:
+        leg.validate()
     specs = [leg_spec(leg, 1.0, FUNDING, INDEX, i) for i, leg in enumerate(legs)]
     return PricingProgram(compile_portfolio(specs))
 
@@ -57,7 +59,9 @@ class TestLeg(UnitTest):
         leg = Leg(**TERMS, principal=Principal(1e6), coupon=FixedCoupon(0.04))
         for edited in (leg.replace(coupon=FixedCoupon(0.05)), replace(leg, coupon=FixedCoupon(0.05))):
             moved = edited.replace(effective=STEP)
-            self.assertEqual(moved.to_common_instrument().coupon_schedule.events, [FixedCouponEvent(STEP, 0.05)])
+            inputs = _program(moved).inputs
+            self.assertEqual(inputs.reset_starts[0], STEP.to_numpy())
+            np.testing.assert_array_equal(inputs.fixed_rate, 0.05)
         self.assertEqual(leg.fixed_rate, 0.04)
         with self.assertRaises(FrozenInstanceError):
             leg.coupon.rate = 0.05
@@ -70,7 +74,9 @@ class TestLeg(UnitTest):
         with self.assertRaisesRegex(ValueError, "constant"):
             _ = leg.fixed_rate
         moved = leg.replace(effective=Date(2027, 1, 15))
-        self.assertEqual(moved.to_common_instrument().coupon_schedule.events[0].start_date, START)
+        self.assertEqual(moved.coupon.events[0].start_date, START)
+        # The earlier event governs the first period; the step stays on its own date.
+        np.testing.assert_array_equal(_program(moved).inputs.fixed_rate, [0.04, 0.05, 0.05])
         with self.assertRaisesRegex(ValidationException, "cover"):
             leg.replace(effective=Date(2025, 1, 15)).validate()
         with self.assertRaisesRegex(ValidationException, "maturity"):
@@ -78,7 +84,7 @@ class TestLeg(UnitTest):
         flat = replace(leg, coupon=FixedCoupon(0.0))
         self.assertTrue(flat.is_constant_coupon)
         self.assertEqual(flat.fixed_rate, 0.0)
-        self.assertEqual(flat.to_common_instrument().coupon_schedule.events, [FixedCouponEvent(START, 0.0)])
+        np.testing.assert_array_equal(_program(flat).inputs.fixed_rate, 0.0)
 
     def test_mixed_schedule_resolves_its_index_and_switches_back_to_fixed(self):
         schedule = CouponSchedule((CouponEvent(START, FixedCoupon(0.04)), CouponEvent(STEP, FloatingCoupon(KEY))))
@@ -87,7 +93,7 @@ class TestLeg(UnitTest):
         self.assertTrue(leg.is_mixed)
         self.assertFalse(leg.is_floating)
         self.assertFalse(leg.is_fixed)
-        self.assertEqual(leg.to_common_instrument().rate_index, INDEX)
+        self.assertEqual(leg.rate_index, KEY)
         fixed = leg.replace(coupon=FixedCoupon(0.03))
         self.assertIsNone(fixed.rate_index)
         self.assertFalse(fixed.has_floating)
@@ -182,13 +188,11 @@ class TestLeg(UnitTest):
         restored = Leg.from_json(leg.to_json())
         self.assertEqual(restored, leg)
         self.assertIsInstance(restored.rate_index, CurveKey)
-        inputs = _program(restored.to_common_instrument()).inputs
+        inputs = _program(restored).inputs
         np.testing.assert_array_equal(inputs.rate_kind, [0, 1, 2, 3])
         self.assertEqual(inputs.margin[2], MarginTreatment.Exclusive)
         flat = leg.replace(coupon=rules[2])
-        self.assertEqual(
-            flat.to_common_instrument().coupon_schedule.events[0].margin_treatment, MarginTreatment.Exclusive
-        )
+        np.testing.assert_array_equal(_program(flat).inputs.margin, MarginTreatment.Exclusive)
         self.assertEqual(Leg.from_json(flat.to_json()), flat)
         with self.assertRaisesRegex(ValidationException, "projection CurveKey"):
             FloatingCoupon.deserialize({**rules[1].serialize(), "rate_index": FUNDING}).validate()
@@ -196,10 +200,9 @@ class TestLeg(UnitTest):
     def test_scheduled_balances_can_be_replaced_by_a_bullet_in_one_edit(self):
         changes = NotionalSchedule((NotionalEvent(STEP, 600_000),))
         leg = Leg(**TERMS, coupon=FixedCoupon(0.04), principal=Principal(1e6, amortization=changes))
-        bullet = replace(leg, principal=Principal(leg.notional)).to_common_instrument()
-        self.assertIsNone(bullet.notional_schedule)
-        self.assertIs(bullet.amortization, AmortizationType.Bullet)
-        inputs = _program(leg.to_common_instrument(), bullet).inputs
+        bullet = replace(leg, principal=Principal(leg.notional))
+        self.assertIs(bullet.principal.amortization.method, AmortizationType.Bullet)
+        inputs = _program(leg, bullet).inputs
         np.testing.assert_array_equal(inputs.notional, [1e6, 1e6, 600_000, 600_000, 1e6, 1e6, 1e6, 1e6])
 
     def test_components_validate_their_own_terms(self):
@@ -229,7 +232,7 @@ class TestLeg(UnitTest):
             with self.subTest(build=build), self.assertRaises(ValidationException):
                 build().validate()
 
-    def test_explicit_validation_collects_nested_paths_and_adapter_checks_before_use(self):
+    def test_explicit_validation_collects_nested_paths_and_raises_the_same_report(self):
         invalid = Leg(
             **TERMS,
             coupon=CouponSchedule(
@@ -257,7 +260,7 @@ class TestLeg(UnitTest):
             [issue.path for issue in projections], ["coupon.events[1].coupon.rate_index", "observation.reset_frequency"]
         )
         with self.assertRaises(ValidationException) as exc:
-            invalid.to_common_instrument()
+            invalid.validate()
         self.assertEqual(exc.exception.result, result)
         repaired = invalid.replace(coupon=FloatingCoupon(KEY), principal=Principal(1e6))
         self.assertTrue(repaired.validate(None).has_failures)
@@ -339,7 +342,7 @@ class TestLeg(UnitTest):
             dict(pay_calendar=""),
             dict(first_regular_accrual_date=END),
             dict(coupon=FloatingCoupon(KEY), observation=ObservationConvention(reset_frequency=Frequency.Daily)),
-            dict(coupon=FixedCouponEvent(START, 0.05)),
+            dict(coupon=CouponEvent(START, FixedCoupon(0.05))),  # a dated event is not a coupon rule
             dict(observation="Daily"),
             dict(principal=1e6),
             dict(day_count_method=DayCountMethod.Unused),
@@ -355,7 +358,7 @@ class TestLeg(UnitTest):
                 leg.replace(**changes).validate()
 
 
-class TestLegAdapter(UnitTest):
+class TestLegCompilation(UnitTest):
     def test_shared_principal_retains_the_interest_only_window_and_balloon(self):
         principal = Principal(
             1e6,
@@ -370,7 +373,7 @@ class TestLegAdapter(UnitTest):
         # The final exchange takes the remaining balance. Each rate has its own repayment path.
         balances = []
         for contract in (leg, other):
-            inputs = _program(contract.to_common_instrument()).inputs
+            inputs = _program(contract).inputs
             outstanding = inputs.notional[~inputs.is_principal]
             payments = inputs.notional[inputs.is_principal]
             np.testing.assert_array_equal(outstanding[:3], [1e6, 1e6, 1e6])
@@ -388,8 +391,8 @@ class TestLegAdapter(UnitTest):
             principal=Principal(1e6, amortization=Amortization(AmortizationType.StraightLine)),
         )
         loan = swap_leg.replace(principal=replace(swap_leg.principal, exchange=PrincipalExchange.Both))
-        swap_inputs = _program(swap_leg.to_common_instrument()).inputs
-        loan_inputs = _program(loan.to_common_instrument()).inputs
+        swap_inputs = _program(swap_leg).inputs
+        loan_inputs = _program(loan).inputs
         self.assertFalse(swap_inputs.is_principal.any())
         np.testing.assert_array_equal(swap_inputs.notional, [1e6, 750_000, 500_000, 250_000])
         np.testing.assert_array_equal(loan_inputs.notional[~loan_inputs.is_principal], swap_inputs.notional)
@@ -397,7 +400,7 @@ class TestLegAdapter(UnitTest):
             loan_inputs.notional[loan_inputs.is_principal], [-1e6, 250_000, 250_000, 250_000, 250_000]
         )
 
-    def test_compiled_columns_and_pricing_match_the_existing_contract(self):
+    def test_reloaded_legs_compile_and_price_identically(self):
         daily = ObservationConvention(reset_frequency=Frequency.Daily, lookback=Term.from_str("2BD"))
         cpn = FloatingCoupon(KEY, rate_kind=RateKind.Compounded, spread=0.001, floor=0.0, cap=0.08)
         floating = Leg(**TERMS, principal=Principal(1e6), coupon=cpn, observation=daily)
@@ -409,48 +412,27 @@ class TestLegAdapter(UnitTest):
                 1e6, amortization=Amortization(AmortizationType.LevelPay), exchange=PrincipalExchange.Final
             ),
         )
-        adapted = [Leg.from_json(leg.to_json()).to_common_instrument() for leg in (fixed, floating)]
-        for contract in adapted:
-            self.assertEqual(CommonInstrument.from_json(contract.to_json()), contract)
-        expected = _program(
-            CommonInstrument(
-                **TERMS,
-                notional=1e6,
-                coupon_type=CouponType.Fixed,
-                coupon_rate=0.04,
-                amortization=AmortizationType.LevelPay,
-                principal_exchange=PrincipalExchange.Final,
-            ),
-            CommonInstrument(
-                **TERMS,
-                notional=1e6,
-                coupon_type=CouponType.GeometricAveraged,
-                rate_index=INDEX,
-                reset_frequency=Frequency.Daily,
-                rate_lookback=Term.from_str("2BD"),
-                spread=0.001,
-                floor=0.0,
-                cap=0.08,
-            ),
-        )
-        actual = _program(*adapted)
-        for field in fields(expected.inputs):
+        original = _program(fixed, floating)
+        reloaded = _program(*(Leg.from_json(leg.to_json()) for leg in (fixed, floating)))
+        for field in fields(original.inputs):
             with self.subTest(column=field.name):
-                np.testing.assert_array_equal(getattr(actual.inputs, field.name), getattr(expected.inputs, field.name))
+                np.testing.assert_array_equal(
+                    getattr(reloaded.inputs, field.name), getattr(original.inputs, field.name)
+                )
 
         origin = Date(2026, 1, 2)
         dates = np.array(["2026-01-02", "2031-01-02"], dtype="datetime64[D]")
         curve = YieldCurve.build(dates, np.array([1.0, np.exp(-0.03 * 5)]), key=INDEX)
         market = MarketContext(origin, {INDEX: curve, FUNDING: curve})
-        reference = expected.reprice(market, backend=Backend.Numpy)
+        reference = original.reprice(market, backend=Backend.Numpy)
         backends = [Backend.Numpy, Backend.Numba] if find_spec("numba") else [Backend.Numpy]
         if Backend.Numba in backends:
             np.testing.assert_array_equal(
-                actual.pillar_gradient(market).values, expected.pillar_gradient(market).values
+                reloaded.pillar_gradient(market).values, original.pillar_gradient(market).values
             )
         for backend in backends:
             with self.subTest(backend=backend):
-                result = actual.reprice(market, backend=backend)
+                result = reloaded.reprice(market, backend=backend)
                 # Allow sub-cent rounding from different reductions of daily compound factors.
                 np.testing.assert_allclose(result.flow_pv, reference.flow_pv, rtol=1e-11, atol=1e-7)
                 np.testing.assert_allclose(result.instrument_pv, reference.instrument_pv, rtol=1e-11, atol=1e-7)

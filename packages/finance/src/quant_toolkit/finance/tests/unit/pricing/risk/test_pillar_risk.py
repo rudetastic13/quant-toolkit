@@ -73,15 +73,10 @@ class TestPillarRiskAdapters(UnitTest):
         self.assertAlmostEqual(risk.block(FEDFUND)[0, 0], 0.0)  # the SOFR swap carries no basis risk
 
     def test_futures_program_matches_the_door_and_handles_an_expired_contract(self):
-        from quant_toolkit.finance.instruments.enums import CouponType
-
         expired = SofrFuture(  # settled a year ago; the factory refuses these, a book can still hold one
-            contract="SR3",
-            ref_start=Date(2025, 3, 19),
-            ref_end=Date(2025, 6, 18),
-            coupon_type=CouponType.GeometricAveraged,
-            entry_price=96.0,
+            contract="SR3", month="2025-03", entry_price=96.0
         )
+        self.assertEqual((expired.ref_start, expired.ref_end), (Date(2025, 3, 19), Date(2025, 6, 18)))
         strip = [
             expired,
             SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of, entry_price=96.0),
