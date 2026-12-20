@@ -137,8 +137,9 @@ The `UST-OTR` and `XXX-FTP` families use an overnight tenor. The UST projection
 key lets `RateGenerator` use Act/360 when comparing the UST and SOFR curves.
 `XXX-FTP` is a placeholder for a bank's funds-transfer-pricing index.
 
-`spread_helper` builds two par swaps on a shared schedule. Their par-rate difference
-is the `QuoteKind.ParSpread` used to calibrate the spread atom. This is an asset-swap
+`spread_helper` builds one `BasisSwap` receiving the target index and paying the
+reference index plus an additive spread. For these matching schedules and day counts,
+the par spread equals the difference between the two par swap rates. This is an asset-swap
 proxy. Direct calibration to bond prices would also need settlement, accrued interest
 and price/yield analytics. `SpreadHelper` is supported in calibration but still needs
 a template Jacobian implementation for quote risk.

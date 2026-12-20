@@ -1,4 +1,4 @@
-"""Single-currency fixed versus floating swaps."""
+"""Single-currency fixed/float and basis swaps."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from dataclasses import replace as _replace
 from typing import Self
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
-from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, default_registry
+from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, RateIndex, default_registry
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, Term
 from quant_toolkit.finance.dates.enums.fixing_type import FixingType
 from quant_toolkit.finance.instruments.conventions import frequency_for_tenor
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
-from quant_toolkit.finance.instruments.enums import RateKind
+from quant_toolkit.finance.instruments.enums import MarginTreatment, RateKind
 from quant_toolkit.finance.instruments.leg import (
     CouponEvent,
     CouponSchedule,
@@ -30,6 +30,25 @@ from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_nam
 def _use[T](override: T | None, convention: T) -> T:
     """Use conventions for omitted terms, preserving explicit zeros."""
     return override if override is not None else convention
+
+
+def _validate_term_reset(leg: Leg, path: str, result: ValidationResult) -> None:
+    """A term fixing currently projects over the entire reset interval."""
+    key = leg.rate_index
+    if not isinstance(key, CurveKey) or not key.is_projection or key.is_overnight:
+        return
+    if not isinstance(leg.observation, ObservationConvention):
+        return
+    try:
+        matches = _use(leg.observation.reset_frequency, leg.payment_frequency) == frequency_for_tenor(key.tenor)
+    except ValueError:
+        matches = False
+    if not matches:
+        result.add_failure(
+            "term index projection requires a reset frequency matching the index tenor",
+            path=f"{path}.observation.reset_frequency",
+            category=Category.InvalidProjection,
+        )
 
 
 @serializable("FixedFloatSwap")
@@ -168,22 +187,8 @@ class FixedFloatSwap(CommonObject, Priceable):
                 path="floating_leg.coupon",
                 category=Category.InvalidPairing,
             )
-        if isinstance(floating, Leg) and isinstance(floating.observation, ObservationConvention):
-            key = floating.rate_index
-            # The schedule currently projects over the entire reset interval.
-            if isinstance(key, CurveKey) and key.is_projection and not key.is_overnight:
-                reset = floating.observation.reset_frequency
-                cadence = floating.payment_frequency if reset is None else reset
-                try:
-                    matches = cadence == frequency_for_tenor(key.tenor)
-                except ValueError:
-                    matches = False
-                if not matches:
-                    result.add_failure(
-                        "term index projection requires a reset frequency matching the index tenor",
-                        path="floating_leg.observation.reset_frequency",
-                        category=Category.InvalidProjection,
-                    )
+        if isinstance(floating, Leg):
+            _validate_term_reset(floating, "floating_leg", result)
         if isinstance(fixed, Leg) and isinstance(floating, Leg) and fixed.currency != floating.currency:
             result.add_failure(
                 "both legs must pay the same currency", path="floating_leg.currency", category=Category.InvalidPairing
@@ -274,3 +279,146 @@ class OISSwap(FixedFloatSwap):
             )
         if coupon.rate_kind is not RateKind.Compounded:
             result.add_failure("expected compounding", path=f"{path}.rate_kind", category=Category.InvalidPairing)
+
+
+@serializable("BasisSwap")
+@dataclass(frozen=True, init=False)
+class BasisSwap(CommonObject, Priceable):
+    """Exchange two floating rates in one currency.
+
+    A positive notional receives ``receive_index`` and pays ``pay_index``.
+    For two tenors of the same family the shorter tenor carries the spread.
+    Otherwise the default is the pay index. Set ``spread_on`` to "receive"
+    or "pay" to specify the quote convention. Spreads are annual decimals
+    added after compounding.
+    Negative notional reverses both cashflows, keeping the spread on its index.
+    The receive index supplies the spot convention for the shared start date.
+    """
+
+    receive_leg: Leg
+    pay_leg: Leg
+    spread_on: str
+    funding_id: str
+
+    def __init__(
+        self,
+        *,
+        receive_index: str | CurveKey | None = None,
+        pay_index: str | CurveKey | None = None,
+        notional: float | None = None,
+        spread: float | None = None,
+        spread_on: str | None = None,
+        tenor: str | None = None,
+        effective: Date | Term | None = None,
+        maturity: Date | Term | None = None,
+        as_of: Date | None = None,
+        currency: str | None = None,
+        funding_id: str = STDCSA,
+        registry: ConventionRegistry = default_registry,
+        receive_leg: Leg | None = None,
+        pay_leg: Leg | None = None,
+    ) -> None:
+        if spread_on not in (None, "receive", "pay"):
+            raise ValueError("spread_on must be 'receive' or 'pay'")
+        if receive_leg is not None or pay_leg is not None:
+            terms = (receive_index, pay_index, notional, spread, tenor, effective, maturity, as_of, currency)
+            if any(value is not None for value in terms):
+                raise TypeError("supply either resolved legs or basis swap terms")
+            spread_on = _use(spread_on, "pay")
+        else:
+            if receive_index is None or pay_index is None or notional is None or isinstance(notional, bool):
+                raise TypeError("a basis swap requires receive_index, pay_index and a numeric notional")
+            receive_key, receive = resolve_index(receive_index, currency, registry=registry)
+            pay_key, pay = resolve_index(pay_index, receive_key.currency, registry=registry)
+            if spread_on is None:
+                spread_on = "pay"
+                if receive_key.name == pay_key.name:
+                    if frequency_for_tenor(receive.tenor) < frequency_for_tenor(pay.tenor):
+                        spread_on = "receive"
+            swap = registry.get(receive_key).swap
+            start = resolve_effective(effective, as_of, swap.spot_lag, swap.spot_calendar)
+            if maturity is None:
+                maturity = Term.from_str(_use(tenor, "10Y"))
+            end = maturity if isinstance(maturity, Date) else start + maturity
+            principal = Principal(abs(notional))
+
+            def floating(key: CurveKey, index: RateIndex, side: str) -> Leg:
+                conv = registry.get(key)
+                terms = conv.swap.float_leg
+                kind = terms.coupon_type.rate_kind
+                margin = MarginTreatment.Exclusive if kind.needs_observation_grid else MarginTreatment.Inclusive
+                return Leg(
+                    effective=start,
+                    maturity=end,
+                    currency=key.currency,
+                    principal=principal,
+                    payment_frequency=conv.float_leg_payment_frequency(index),
+                    day_count_method=conv.float_leg_day_count,
+                    business_day_convention=terms.business_day_convention,
+                    roll_convention=terms.roll_convention,
+                    pay_calendar=terms.pay_calendar,
+                    payment_delay=terms.payment_delay,
+                    coupon=FloatingCoupon(
+                        key,
+                        rate_kind=kind,
+                        margin_treatment=margin,
+                        spread=_use(spread, 0.0) if spread_on == side else 0.0,
+                    ),
+                    observation=ObservationConvention(
+                        reset_frequency=conv.float_leg_reset_frequency(index),
+                        fixing_type=index.family.fixing_type,
+                        calendar=index.family.fixing_calendar,
+                        lookback=terms.rate_lookback,
+                        lockout=terms.rate_lockout,
+                    ),
+                )
+
+            receive_leg = floating(receive_key, receive, "receive")
+            pay_leg = floating(pay_key, pay, "pay")
+            if notional < 0:
+                receive_leg, pay_leg = pay_leg, receive_leg
+                spread_on = "receive" if spread_on == "pay" else "pay"
+        object.__setattr__(self, "receive_leg", receive_leg)
+        object.__setattr__(self, "pay_leg", pay_leg)
+        object.__setattr__(self, "spread_on", spread_on)
+        object.__setattr__(self, "funding_id", funding_id)
+        self.validate()
+
+    @property
+    def currency(self) -> str:
+        """Settlement currency of both legs."""
+        return self.receive_leg.currency
+
+    @property
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
+        """Signed receive and pay legs in compile order."""
+        return ((self.receive_leg, 1.0), (self.pay_leg, -1.0))
+
+    def _validation_components(self) -> dict[str, object]:
+        return {"receive_leg": self.receive_leg, "pay_leg": self.pay_leg}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
+        for side, leg in (("receive", self.receive_leg), ("pay", self.pay_leg)):
+            if not isinstance(leg, Leg) or not isinstance(leg.coupon, FloatingCoupon):
+                result.add_failure("expected a floating leg", path=f"{side}_leg")
+                continue
+            _validate_term_reset(leg, f"{side}_leg", result)
+            coupon = leg.coupon
+            if side != self.spread_on:
+                if coupon.spread != 0:
+                    result.add_failure("only the selected leg can carry a spread", path=f"{side}_leg.coupon.spread")
+                continue
+            compounded = coupon.rate_kind in (RateKind.Averaged, RateKind.Compounded)
+            if compounded and coupon.margin_treatment != MarginTreatment.Exclusive:
+                result.add_failure("add the spread after combining fixings", path=f"{side}_leg.coupon.margin_treatment")
+            if coupon.cap is not None or coupon.floor is not None:
+                result.add_failure("a cap or floor makes the spread nonlinear", path=f"{side}_leg.coupon")
+        if isinstance(self.receive_leg, Leg) and isinstance(self.pay_leg, Leg):
+            if self.currency != self.pay_leg.currency:
+                result.add_failure("both legs must pay the same currency", path="pay_leg.currency")
+            if self.receive_leg.rate_index == self.pay_leg.rate_index:
+                result.add_failure("basis swap indices must differ", path="pay_leg.coupon.rate_index")
+            try:
+                funding_curve_name(self.currency, self.funding_id)
+            except (TypeError, ValueError) as exc:
+                result.add_failure(str(exc), path="funding_id")

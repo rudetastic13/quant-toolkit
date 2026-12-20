@@ -14,7 +14,7 @@ from quant_toolkit.finance.instruments.leg import CouponSchedule, FixedCoupon, L
 from quant_toolkit.finance.instruments.leg.coupon import Coupon
 from quant_toolkit.finance.instruments.priceable import pricer_registry
 from quant_toolkit.finance.instruments.resolver import funding_curve_name
-from quant_toolkit.finance.products import Deposit, FixedFloatSwap, Fra
+from quant_toolkit.finance.products import BasisSwap, Deposit, FixedFloatSwap, Fra
 from quant_toolkit.finance.instruments.schedules.amortization import (
     dated_balances,
     generated_balances,
@@ -187,6 +187,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
     )
 
 
+@register_with(pricer_registry, BasisSwap, overwrite=True)
 @register_with(pricer_registry, FixedFloatSwap, overwrite=True)
 @register_with(pricer_registry, Deposit, overwrite=True)
 @register_with(pricer_registry, Fra, overwrite=True)
@@ -197,11 +198,18 @@ class LegPricer:
 
     def compile(self, instruments: Sequence[LegInstrument], *, backend: Backend | None = None) -> PricingProgram:
         legs: list[LegSpec] = []
+        spread_legs: list[int] = []
         for index, instrument in enumerate(instruments):
+            if isinstance(instrument, BasisSwap):
+                spread_legs.append(len(legs) + (1 if instrument.spread_on == "pay" else 0))
             discount = funding_curve_name(instrument.currency, instrument.funding_id)
             for leg, sign in instrument.legs:
                 legs.append(leg_spec(leg, sign, discount, projection_curve_name(leg), index))
-        return PricingProgram(inputs=compile_portfolio(legs), backend=select_backend(backend, self.default_backend))
+        return PricingProgram(
+            inputs=compile_portfolio(legs),
+            backend=select_backend(backend, self.default_backend),
+            spread_legs=tuple(spread_legs),
+        )
 
     def price(self, instruments: Sequence[LegInstrument], market, *, backend: Backend | None = None) -> PricingResult:
         return self.compile(instruments, backend=backend).price(market)

@@ -72,6 +72,9 @@ def _today() -> dict[str, Serializable]:
         "Swaption": products.Swaption(
             notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF, fixing_calendar=FROZEN_FIXING_CALENDAR
         ),
+        "BasisSwap": products.BasisSwap(
+            receive_index="FEDFUND", pay_index="SOFR", notional=1e6, spread=0.002, tenor="3Y", as_of=AS_OF
+        ),
         "FixedFloatSwap": products.FixedFloatSwap(
             fixed_rate=0.04, notional=1e6, rate_index="USD.CME-TERM-SOFR.3M", tenor="3Y", as_of=AS_OF
         ),

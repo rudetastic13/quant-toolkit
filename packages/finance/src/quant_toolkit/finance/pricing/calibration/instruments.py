@@ -8,7 +8,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from quant_toolkit.finance.products import Deposit, Fra, FixedFloatSwap, SofrFuture
+from quant_toolkit.finance.products import BasisSwap, Deposit, Fra, FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.instruments.resolver import curve_name
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
@@ -24,7 +24,7 @@ class QuoteKind(IntEnum):
     SimpleRate = 2   # deposits / FRAs (money-market simple rate)
     Yield = 3        # bonds — designed seam, no helper yet
     FuturesRate = 4  # (100 - quoted price) / 100
-    ParSpread = 5    # par rate of one swap minus par rate of another on the same schedule (ASW-style)
+    ParSpread = 5    # additive spread on the quoted floating leg
 
 
 @dataclass(frozen=True)
@@ -111,6 +111,13 @@ class FraHelper:
         return self.implied(market) - self.quote.value
 
 
+def _swap_pillar(program: PricingProgram) -> np.datetime64:
+    """Last payment or observation end across both legs."""
+    ki = program.inputs
+    last = ki.pay_dates.max()
+    return max(last, ki.obs_ends.max()) if ki.obs_ends.size else last
+
+
 @dataclass
 class SwapHelper:
     """A unit-coupon swap whose floating PV divided by its annuity gives the par rate."""
@@ -128,11 +135,7 @@ class SwapHelper:
 
     @property
     def pillar_date(self) -> np.datetime64:
-        ki = self._program.inputs
-        last = ki.pay_dates.max()
-        if ki.obs_ends.size:
-            last = max(last, ki.obs_ends.max())
-        return np.datetime64(last, "D")
+        return _swap_pillar(self._program)
 
     def implied(self, market: MarketContext) -> float:
         return RateGenerator(market).par_rate_from_program(
@@ -147,28 +150,22 @@ class SwapHelper:
 
 @dataclass
 class SpreadHelper:
-    """Two par swaps on one schedule; the quote is the difference of their par rates.
+    """Calibrate the first projection curve against an additive basis spread."""
 
-    The asset-swap style quote of a spread curve: ``swap`` projects off the curve being
-    calibrated (``USD.UST-OTR.1D``), ``over`` off the reference index (``USD.SOFR.1D``), both
-    fixed legs on the same dates, so ``implied = par(swap) - par(over)`` is the par spread on
-    the fixed leg's basis — the bond's par coupon minus the swap's par rate, with the bond
-    replaced by the curve it implies.  ``curve`` is ``swap``'s projection curve; ``over`` is
-    read, never solved.  Both families must share the fixed-leg conventions for the two
-    schedules to coincide.
-    """
-
-    swap: SwapHelper
-    over: SwapHelper
+    swap: BasisSwap
     quote: Quote
     curve: str
+    _program: PricingProgram = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._program = compile_instruments([self.swap])
 
     @property
     def pillar_date(self) -> np.datetime64:
-        return self.swap.pillar_date
+        return _swap_pillar(self._program)
 
     def implied(self, market: MarketContext) -> float:
-        return self.swap.implied(market) - self.over.implied(market)
+        return float(self._program.price(market, ["par_spread"]).get("par_spread")[0])
 
     def residual(self, market: MarketContext) -> float:
         return self.implied(market) - self.quote.value
@@ -309,16 +306,23 @@ def spread_helper(
     rate_index: str = "USD.UST-OTR.1D", over: str = "USD.SOFR.1D",
     currency: str = "USD", funding_id: str = "STDCSA", registry: ConventionRegistry = default_registry,
 ) -> SpreadHelper:
-    """Par spread of ``rate_index`` over ``over`` for one tenor: the quoted ASW that pins a UST-OTR pillar."""
-    swap = swap_helper(
-        rate=spread, tenor=tenor, as_of=as_of, effective=effective, maturity=maturity, rate_index=rate_index,
-        currency=currency, funding_id=funding_id, registry=registry,
+    """Receive the target index against the reference index plus the quoted spread."""
+    swap = BasisSwap(
+        receive_index=rate_index,
+        pay_index=over,
+        spread_on="pay",
+        notional=1.0,
+        tenor=tenor,
+        as_of=as_of,
+        effective=effective,
+        maturity=maturity,
+        currency=currency,
+        funding_id=funding_id,
+        registry=registry,
     )
-    base = swap_helper(
-        rate=0.0, tenor=tenor, as_of=as_of, effective=effective, maturity=maturity, rate_index=over,
-        currency=currency, funding_id=funding_id, registry=registry,
+    return SpreadHelper(
+        swap=swap, quote=Quote(float(spread), QuoteKind.ParSpread), curve=str(swap.receive_leg.rate_index)
     )
-    return SpreadHelper(swap=swap, over=base, quote=Quote(float(spread), QuoteKind.ParSpread), curve=swap.curve)
 
 
 def futures_helper(

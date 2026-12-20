@@ -40,6 +40,7 @@ class PricingProgram:
 
     inputs: KernelInputs
     backend: Backend = Backend.Numpy
+    spread_legs: tuple[int, ...] = ()  # quoted leg indices, including zero-spread basis swaps
     _prepared: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     measures: ClassVar[frozenset[str]] = declare_measures(PricingResult.fields)
@@ -86,7 +87,8 @@ class PricingProgram:
             :class:`PillarRisk` each: total, projection-only, discounting-only) run the Numba
             adjoint and are computed only when named.  ``pv01``, ``annuity`` and ``par_coupon``
             (one number per instrument, from its fixed coupon flows) are also on request, as
-            is ``dv01`` (PV change for +1bp on every zero pillar of one curve), with
+            is ``par_spread`` (annual decimal basis spread).
+            ``dv01`` reports the PV change for +1bp on every zero pillar of one curve, with
             ``gamma_1bp`` (the change in that ``dv01`` for a +1bp parallel move) and
             ``gamma_ladder`` (the same per pillar, a :class:`PillarRisk`).  A measure only another product answers
             (``"vega"``) is skipped and reads ``None`` from ``result.get``.
@@ -273,6 +275,30 @@ def _par_coupon(program, market, context):
     annuity, coupon_pv, pv = _fixed_coupons(program, market, context)
     out = np.full(annuity.shape, np.nan)
     np.divide(-(pv - coupon_pv), annuity, out=out, where=annuity != 0.0)
+    return out
+
+
+@measure(PricingProgram, "par_spread")
+def _par_spread(program: PricingProgram, market, context: MeasureContext) -> np.ndarray:
+    """Solve PV + (par - spread) * signed annuity = 0 on each quoted basis leg.
+
+    Other instruments and legs with no remaining spread exposure return NaN.
+    """
+    ki = program.inputs
+    out = np.full(ki.n_instruments, np.nan)
+    if not program.spread_legs:
+        return out
+    kr = context.cache["kernel"]
+    if kr.df is None:
+        raise NotImplementedError("par_spread needs payment discount factors from the engine")
+    legs = np.asarray(program.spread_legs)
+    rows = ki.leg_instrument[legs]
+    weights = ki.sign * ki.notional * ki.period_frac * kr.df
+    weights[ki.is_principal] = 0.0
+    annuity = np.add.reduceat(weights, ki.leg_offsets)[legs]
+    live = annuity != 0.0
+    spread = ki.spread[ki.leg_offsets[legs]]
+    out[rows[live]] = spread[live] - kr.instrument_pv[rows[live]] / annuity[live]
     return out
 
 
