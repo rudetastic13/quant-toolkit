@@ -3,10 +3,12 @@ import dataclasses
 
 import numpy as np
 
+from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, Term
 from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, FixedCoupon
-from quant_toolkit.finance.instruments.resolution import SofrFuture, Swaption, imm_date, next_quarterly_imm
+from quant_toolkit.finance.products import SofrFuture, Swaption
+from quant_toolkit.finance.products.stir import imm_date, next_quarterly_imm
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, GridVolSurface, ModelVolCube, VolNamespace, VolUnits
@@ -60,6 +62,15 @@ class TestSofrFutures(UnitTest):
         expected_pnl = (result.model_price[0] - 95.75) / 0.01 * 25.0 * 3
         self.assertAlmostEqual(result.pnl[0], expected_pnl)
 
+    def test_strip_keeps_missing_entries_and_results_isolated(self):
+        strip = [SofrFuture("SERU26"), SofrFuture("SFRZ26", contracts=-2, entry_price=96, convexity=0.0002)]
+        program = FuturesPricer().compile(strip)
+        result = program.price(self.market)
+        self.assertTrue(np.isnan(result.pnl[0]))
+        self.assertAlmostEqual(result.pnl[1], (result.model_price[1] - 96) / 0.01 * 25 * -2)
+        result.convexity[:] = 1.0
+        np.testing.assert_array_equal(program.price(self.market).convexity, [0.0, 0.0002])
+
     def test_rate_adjoint_matches_zero_rate_bump(self):
         future = SofrFuture.from_contract_month(contract="SR3", month="Z26", as_of=self.as_of)
         program = FuturesPricer().compile([future])
@@ -94,7 +105,7 @@ class TestSwaptions(UnitTest):
         self.market = _market(self.as_of)
 
     def _option(self, payer=True, vol_name=None):
-        return Swaption.european(
+        return Swaption(
             notional=1e6,
             strike=0.04,
             expiry="1Y",
@@ -109,15 +120,14 @@ class TestSwaptions(UnitTest):
             with self.subTest(payer=payer):
                 option = self._option(payer)
                 swap = option.underlying
-                fixed_side = "pay_leg" if payer else "receive_leg"
-                fixed = getattr(swap, fixed_side)
+                fixed = swap.fixed_leg
                 start, step = fixed.effective, fixed.effective + Term.from_str("2Y")
 
                 def with_fixed(coupon):
                     # A floating segment needs the floating leg's observation terms to be a valid leg.
                     observation = next(leg for leg in swap if leg.is_floating).observation
                     edited = fixed.replace(coupon=coupon, observation=observation)
-                    return dataclasses.replace(swap, **{fixed_side: edited})
+                    return dataclasses.replace(swap, fixed_leg=edited)
 
                 same = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, FixedCoupon(0.04))))
                 equal_events = dataclasses.replace(option, underlying=with_fixed(same))
@@ -128,7 +138,7 @@ class TestSwaptions(UnitTest):
                 step_up = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, FixedCoupon(0.05))))
                 mixed = CouponSchedule((CouponEvent(start, FixedCoupon(0.04)), CouponEvent(step, swap_float_coupon(swap))))
                 for coupon in (step_up, mixed):
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises(ValidationException):
                         dataclasses.replace(option, underlying=with_fixed(coupon))
 
     def test_payer_receiver_parity(self):
@@ -178,7 +188,7 @@ class TestSwaptions(UnitTest):
         self.market.vols.rebind(CURVE, cube)
         options = [
             self._option(True),
-            Swaption.european(notional=2e6, strike=0.045, expiry="3Y", swap_tenor="7Y", as_of=self.as_of, payer=False),
+            Swaption(notional=2e6, strike=0.045, expiry="3Y", swap_tenor="7Y", as_of=self.as_of, payer=False),
         ]
         program = SwaptionPricer().compile(options)
         analytic = program.risk(self.market).vol_gradient[CURVE]
@@ -231,17 +241,17 @@ class TestSwaptions(UnitTest):
     def test_direction_comes_from_the_underlying(self):
         self.assertTrue(self._option(True).payer)
         self.assertFalse(self._option(False).payer)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationException):
             underlying = self._option(True).underlying
             Swaption(
-                underlying=dataclasses.replace(underlying, pay_leg=underlying.receive_leg),
+                underlying=dataclasses.replace(underlying, fixed_leg=underlying.floating_leg),
                 expiry=self._option(True).expiry,
             )
 
     def test_sold_option_negates_value_and_risk(self):
         common = dict(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
         program = SwaptionPricer().compile(
-            [Swaption.european(**common), Swaption.european(**common, position=-1.0)]
+            [Swaption(**common), Swaption(**common, position=-1.0)]
         )
         result = program.price(self.market)
         self.assertGreater(result.pv[0], 0.0)

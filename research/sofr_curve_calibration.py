@@ -30,7 +30,8 @@ if TYPE_CHECKING:
 
 from quant_toolkit.finance.conventions import default_registry
 from quant_toolkit.finance.dates import Date, Term, TermType, add_term
-from quant_toolkit.finance.instruments.resolution import Deposit, Swap, curve_name
+from quant_toolkit.finance.instruments.resolver import curve_name
+from quant_toolkit.finance.products import Deposit, FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets import RateGenerator
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
@@ -111,7 +112,7 @@ def _short_deposit_helper(rate: float, tenor: str) -> DepositHelper:
     )
     dep = Deposit(
         effective=AS_OF, maturity=maturity, rate=rate,
-        day_count_method=conv.deposit_day_count, currency="USD", index_name="USD.SOFR.1D",
+        day_count_method=conv.deposit_day_count, currency="USD", rate_index="USD.SOFR.1D",
     )
     return DepositHelper(deposit=dep, quote=Quote(rate, QuoteKind.SimpleRate), curve=CURVE)
 
@@ -219,7 +220,7 @@ def price_examples(market: MarketContext) -> None:
 
     print("\n=== Example swap pricing (calibrated market) ===")
     for label, kwargs in examples:
-        swap = Swap.fixed_float_swap(rate_index="USD.SOFR.1D", as_of=AS_OF, **kwargs)
+        swap = FixedFloatSwap(rate_index="USD.SOFR.1D", as_of=AS_OF, **kwargs)
         res = swap(market, requests=["pv", "leg_pvs"])
         pv = float(res.instrument_pv[0])
         recv, pay = (float(x) for x in res.leg_pv)
@@ -252,14 +253,14 @@ def _example_swaps(market: MarketContext) -> tuple[list, list[str]]:
     for tenor in KRD_TENORS:
         par = swap_helper(rate=0.0, tenor=tenor, as_of=AS_OF).implied(market)
         swaps.append(
-            Swap.fixed_float_swap(
+            FixedFloatSwap(
                 notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=par, as_of=AS_OF, tenor=tenor,
             )
         )
         labels.append(f"{tenor} recv-fixed @ {par * 100:.4f}%")
 
     swaps.append(
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.038, as_of=AS_OF, tenor="5Y",
         )
     )
@@ -292,7 +293,7 @@ def seven_year_swap_report(
 
     notional = 100e6
     par_rate = swap_helper(rate=0.0, tenor="7Y", as_of=AS_OF).implied(market)
-    swap = Swap.fixed_float_swap(
+    swap = FixedFloatSwap(
         notional=notional,
         rate_index="USD.SOFR.1D",
         fixed_rate=par_rate,
@@ -423,7 +424,7 @@ def random_swap_portfolio(
     *,
     seed: int = 7,
     notional: float = 25e6,
-) -> list[Swap]:
+) -> list[FixedFloatSwap]:
     """Build a reproducible mixed pay/receive SOFR book with randomized maturities.
 
     Strikes are centered around the model par rate with an 8bp standard deviation. For an
@@ -440,7 +441,7 @@ def random_swap_portfolio(
 
     generator = RateGenerator(market)
     par_by_tenor: dict[str, float] = {}
-    swaps: list[Swap] = []
+    swaps: list[FixedFloatSwap] = []
     for tenor, sign, strike_offset in zip(
         tenors,
         signs,
@@ -448,7 +449,7 @@ def random_swap_portfolio(
     ):
         tenor = str(tenor)
         if tenor not in par_by_tenor:
-            template = Swap.fixed_float_swap(
+            template = FixedFloatSwap(
                 notional=1.0,
                 rate_index="USD.SOFR.1D",
                 fixed_rate=0.0,
@@ -457,7 +458,7 @@ def random_swap_portfolio(
             )
             par_by_tenor[tenor] = generator.par_swap_rate(template)
         swaps.append(
-            Swap.fixed_float_swap(
+            FixedFloatSwap(
                 notional=float(sign * notional),
                 rate_index="USD.SOFR.1D",
                 fixed_rate=par_by_tenor[tenor] + float(strike_offset),

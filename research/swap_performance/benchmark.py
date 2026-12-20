@@ -21,7 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name
+from quant_toolkit.finance.instruments.resolver import curve_name
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
 from quant_toolkit.finance.pricing.calibration import (
@@ -63,7 +64,7 @@ def build_market() -> MarketContext:
     return result.market
 
 
-def build_population(n: int) -> list[Swap]:
+def build_population(n: int) -> list[FixedFloatSwap]:
     """n randomized receive/pay-fixed vanilla SOFR swaps across the curve's tenor span."""
     rng = np.random.default_rng(SEED)
     tenors = rng.integers(1, 31, size=n)               # 1Y..30Y
@@ -71,7 +72,7 @@ def build_population(n: int) -> list[Swap]:
     signs = rng.choice([1.0, -1.0], size=n)            # receive (+) / pay (-) fixed
     fixed = rng.uniform(0.035, 0.045, size=n)          # struck around par
     return [
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=float(sign * notion),
             rate_index="USD.SOFR.1D",
             fixed_rate=float(rate),

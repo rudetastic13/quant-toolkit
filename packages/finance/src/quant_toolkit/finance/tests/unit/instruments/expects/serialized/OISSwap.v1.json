@@ -1,7 +1,7 @@
 {
-  "__type__": "Swap",
+  "__type__": "OISSwap",
   "__version__": 1,
-  "receive_leg": {
+  "fixed_leg": {
     "__type__": "Leg",
     "__version__": 1,
     "effective": "2026-06-03",
@@ -47,7 +47,7 @@
     "first_regular_accrual_date": null,
     "last_regular_accrual_date": null
   },
-  "pay_leg": {
+  "floating_leg": {
     "__type__": "Leg",
     "__version__": 1,
     "effective": "2026-06-03",
@@ -99,7 +99,6 @@
     "first_regular_accrual_date": null,
     "last_regular_accrual_date": null
   },
-  "currency": "USD",
-  "index_name": "USD.SOFR.1D",
+  "receive_fixed": false,
   "funding_id": "STDCSA"
 }

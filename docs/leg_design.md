@@ -1,7 +1,7 @@
 # Composed legs
 
-Every product is built from [`Leg`](../packages/finance/src/quant_toolkit/finance/instruments/leg/)
-contracts. A leg holds its dating terms, one coupon definition, a principal and the fixing
+Rates products use [`Leg`](../packages/finance/src/quant_toolkit/finance/instruments/leg/)
+contracts for recurring cashflows. A leg holds its dating terms, one coupon definition, a principal and the fixing
 conventions. [`leg_spec`](../packages/finance/src/quant_toolkit/finance/pricing/pricers/legs.py)
 lowers it to the numeric `LegSpec` the compiler assembles into `KernelInputs`. The
 [pricing architecture](pricing_architecture.md) shows the products in use.
@@ -9,14 +9,14 @@ lowers it to the numeric `LegSpec` the compiler assembles into `KernelInputs`. T
 **Why composed.** The former flat leg kept a shorthand beside the schedule that superseded it.
 Replacing the flat rate left the pricer reading the old schedule, and switching dated balances
 back to a bullet needed two coordinated edits. Here each decision has one owner, so replacing a
-rule with a schedule, or a schedule with a rule, is one edit. Product builders still take simple
-trader terms, resolve conventions and return validated contracts in one call.
+rule with a schedule, or a schedule with a rule, is one edit. Product constructors take
+trader terms, resolve conventions and validate the assembled legs in one call.
 
 ## Ownership
 
 ```mermaid
 flowchart LR
-    Factory[Product builder] --> Leg
+    Product[Product constructor] --> Leg
     Coupon[Coupon rule or dated events] --> Leg
     Principal[Principal] --> Leg
     Terms[Amortization rule or dated balances] --> Principal
@@ -37,8 +37,8 @@ flowchart LR
 
 Contractual terms live in `instruments`, date and balance calculations in `instruments/schedules`,
 and the mapping to `LegSpec` in pricing. A product with different contractual checks or exercise
-rights merits its own class. A different coupon or amortization pattern is a factory on an
-existing product.
+rights merits its own class. To change a coupon or amortization pattern, supply the
+corresponding terms on the leg.
 
 ## Build and edit a leg
 
@@ -52,7 +52,7 @@ from quant_toolkit.finance.instruments.leg import (
     Amortization, CouponEvent, CouponSchedule, FixedCoupon, FloatingCoupon, Leg,
     NotionalEvent, NotionalSchedule, ObservationConvention, Principal, RateKind,
 )
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 
 start = Date(2026, 1, 15)
 step = Date(2028, 1, 15)
@@ -66,7 +66,7 @@ floating = fixed.replace(
     observation=ObservationConvention(reset_frequency=Frequency.Daily),
 )
 assert floating.principal is fixed.principal
-swap = Swap(receive_leg=fixed, pay_leg=floating, currency="USD", index_name="USD.SOFR.1D")  # validates both legs
+swap = FixedFloatSwap(fixed_leg=fixed, floating_leg=floating)
 
 loan = fixed.replace(
     principal=Principal(
@@ -210,6 +210,5 @@ python -m pytest --no-cov -s packages/finance/src/quant_toolkit/finance/tests/pe
 - **FX resets.** Keep FX fixing date, FX value date and payment date distinct. Use realized fixings
   when available and the appropriate collateral-consistent forwards for future resets. Share the
   resolved notional across coupon and exchange calculations. See the [FX proposal](yield_curve_group_plan.md#4-fx-proposal).
-- **Trade and position ownership.** Keep contractual settlement on the product and execution-specific
-  fees and premiums on the trade. Preserve lot history and unsettled cash even at zero net quantity.
-  The [pricing backlog](pricing_backlog.md#deferred--settlement-trades-and-positions) tracks the remaining choices.
+- **Trade and position ownership.** Keep contractual settlement on the product. The
+  [portfolio design](portfolio_and_scenarios.md#trades-and-lots) covers fees, executions and open lots.

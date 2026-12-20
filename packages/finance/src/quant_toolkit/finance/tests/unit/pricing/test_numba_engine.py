@@ -4,7 +4,8 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name
+from quant_toolkit.finance.instruments.resolver import curve_name
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve, ZeroCurve
 from quant_toolkit.finance.pricing.engines.numba import NumbaProgram
@@ -31,7 +32,7 @@ def _market(as_of):
 def _book(as_of, n):
     tenors = ("2Y", "3Y", "5Y", "7Y")
     return [
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=(i + 1) * 1e6,
             rate_index="USD.SOFR.1D",
             fixed_rate=0.035 + i * 0.001,

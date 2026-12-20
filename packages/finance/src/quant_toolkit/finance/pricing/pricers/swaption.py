@@ -8,10 +8,8 @@ from typing import Any, ClassVar, Sequence
 import numpy as np
 
 from quant_toolkit.common.registry import register_with
-from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.priceable import compile_instruments, pricer_registry
-from quant_toolkit.finance.instruments.resolution.swaption import Swaption
-from quant_toolkit.finance.instruments.resolution.resolver import curve_name
+from quant_toolkit.finance.products import Swaption
 from quant_toolkit.finance.markets.vols import VolUnits
 from quant_toolkit.finance.pricing.engines import kernel, select_backend
 from quant_toolkit.finance.pricing.engines.numpy.option import OptionGreeks
@@ -82,17 +80,6 @@ class SwaptionRiskResult:
     vol_gradient: dict[str, np.ndarray]
 
 
-def _unit_fixed_swap(swap):
-    """The underlying with its whole fixed rule replaced by a unit coupon, dated events included."""
-    receive = swap.receive_leg
-    pay = swap.pay_leg
-    if receive.has_floating:
-        pay = pay.replace(coupon=FixedCoupon(1.0))
-    else:
-        receive = receive.replace(coupon=FixedCoupon(1.0))
-    return dataclasses.replace(swap, receive_leg=receive, pay_leg=pay)
-
-
 class SwaptionProgram:
     """Compiled underlying swaps, repriced without rebuilding option geometry."""
 
@@ -102,20 +89,24 @@ class SwaptionProgram:
         if not swaptions:
             raise ValueError("SwaptionPricer requires at least one swaption")
         self.swaptions = tuple(swaptions)
-        unit_swaps = [_unit_fixed_swap(option.underlying) for option in swaptions]
+        unit_swaps = [option.underlying.with_fixed_coupon(1.0) for option in swaptions]
         self.program: PricingProgram = compile_instruments(unit_swaps, backend=backend)
-        # Program legs are laid out in instrument order, each underlying's legs in its own
-        # order — classify by walking them, never by assuming two legs per swap.
-        fixed_idx = []
-        float_idx = []
-        leg_index = 0
-        for option in swaptions:
-            for leg, _sign in option.underlying.legs:
-                (float_idx if leg.has_floating else fixed_idx).append(leg_index)
-                leg_index += 1
+        # Each fixed-float swap compiles its receive leg first.
+        self._payer = np.array([option.payer for option in swaptions])
+        first = 2 * np.arange(len(swaptions))
+        self.fixed_leg = first + self._payer
+        self.float_leg = first + ~self._payer
         self.position = np.array([option.position for option in swaptions], dtype=np.float64)
-        self.fixed_leg = np.asarray(fixed_idx, dtype=np.int64)
-        self.float_leg = np.asarray(float_idx, dtype=np.int64)
+        self._strike = np.array([option.strike for option in swaptions], dtype=np.float64)
+        self._expiry = np.array([option.expiry.to_numpy() for option in swaptions], dtype="datetime64[D]")
+        self._tenor = np.array(
+            [
+                (swap.fixed_leg.maturity.toordinal() - swap.fixed_leg.effective.toordinal()) / 365.0
+                for swap in unit_swaps
+            ]
+        )
+        names = np.array([option.vol_name or str(option.underlying.rate_index) for option in swaptions])
+        self._vol_groups = {name: names == name for name in dict.fromkeys(names.tolist())}
 
     def _underlying(self, market):
         raw = self.program.reprice(market)
@@ -129,35 +120,24 @@ class SwaptionProgram:
         """Strike, expiry, tenor and vol per option, plus the ``(name, cube, mask)`` groups the vols came from."""
         if market.vols is None:
             raise ValueError("swaption pricing requires MarketContext.vols")
-        expiry = np.empty(len(self.swaptions), dtype=np.float64)
-        tenor = np.empty_like(expiry)
-        strike = np.empty_like(expiry)
+        days = (self._expiry - np.datetime64(market.origin, "D")).astype(np.int64)
+        expiry = np.maximum(days, 0) / 365.0
         vol = np.empty_like(expiry)
-        names = []
-        as_of = np.datetime64(market.origin, "D")
-        for i, option in enumerate(self.swaptions):
-            fixed_leg = next(leg for leg in option.underlying if leg.is_fixed)
-            expiry[i] = max((option.expiry.to_numpy() - as_of).astype(int) / 365.0, 0.0)
-            tenor[i] = (fixed_leg.maturity.to_numpy() - fixed_leg.effective.to_numpy()).astype(int) / 365.0
-            strike[i] = fixed_leg.fixed_rate
-            names.append(option.vol_name or curve_name(option.underlying.currency, option.underlying.index_name))
         groups = []
-        for name in dict.fromkeys(names):
+        for name, mask in self._vol_groups.items():
             cube = market.vols.resolve(name)
-            mask = np.array([n == name for n in names])
-            vol[mask] = cube.vol(expiry[mask], tenor[mask], strike[mask], forward[mask])
+            vol[mask] = cube.vol(expiry[mask], self._tenor[mask], self._strike[mask], forward[mask])
             groups.append((name, cube, mask))
-        return strike, expiry, tenor, vol, groups
+        return self._strike, expiry, self._tenor, vol, groups
 
     def _unit_greeks(self, forward, strike, expiry, vol, groups) -> OptionGreeks:
         """Per-annuity value and greeks, each cube's options through the kernel its units name."""
         backend = self.program.backend
         arrays = [np.empty_like(forward) for _ in range(6)]
-        payer = np.array([option.payer for option in self.swaptions])
         for _name, cube, mask in groups:
             kernel_id = OPTION_KERNEL[cube.units]
             for is_call in (False, True):
-                selected = mask & (payer == is_call)
+                selected = mask & (self._payer == is_call)
                 if not selected.any():
                     continue
                 greeks = kernel(

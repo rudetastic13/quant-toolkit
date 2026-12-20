@@ -1,6 +1,6 @@
 # SOFR futures
 
-The [contract builder](../packages/finance/src/quant_toolkit/finance/instruments/resolution/futures.py)
+The [contract builder](../packages/finance/src/quant_toolkit/finance/products/stir.py)
 resolves reference dates and the observation rule. The [futures program](../packages/finance/src/quant_toolkit/finance/pricing/pricers/futures.py)
 compiles one unit-notional leg per contract using the shared rate kernels.
 
@@ -12,18 +12,16 @@ compiles one unit-notional leg per contract using the shared rate kernels.
 | SR3 | March, June, September, December | Quarterly IMM date to the next quarterly IMM date | Geometric compounding |
 
 End dates are exclusive. `imm_date` resolves the third Wednesday of a quarterly month.
-The builder accepts `"Z26"`, `"2026-12"` or `(2026, 12)` and rejects a reference period
-that has ended by `as_of`. The reference leg uses the `no_holidays` calendar.
+Use dealer roots `SER` and `SFR` or exchange roots `SR1` and `SR3`. Pass `as_of`
+to reject expired contracts or resolve a single-digit year to the earliest live
+contract. The reference leg uses the `no_holidays` calendar.
 
 ```python
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution.futures import SofrFuture
+from quant_toolkit.finance.products import SofrFuture
 
 as_of = Date(2026, 6, 1)
-future = SofrFuture.from_contract_month(
-    contract="SR3", month="Z26", as_of=as_of, contracts=2, entry_price=96.0,
-    convexity=0.0001,
-)
+future = SofrFuture("SFRZ26", as_of=as_of, contracts=2, entry_price=96.0, convexity=0.0001)
 assert future.ref_start == Date(2026, 12, 16)
 assert future.ref_end == Date(2027, 3, 17)
 ```

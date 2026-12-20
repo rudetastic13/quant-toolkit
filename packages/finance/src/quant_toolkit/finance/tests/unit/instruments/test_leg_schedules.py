@@ -15,10 +15,10 @@ from quant_toolkit.finance.instruments.leg import (
     Principal,
     RateKind,
 )
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.instruments.schedules import build_payment_schedule
 from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle
-from quant_toolkit.finance.pricing.pricers import SwapPricer
+from quant_toolkit.finance.pricing.kernels import compile_portfolio
 from quant_toolkit.finance.pricing.pricers.legs import leg_spec
 
 EFFECTIVE = Date(2026, 1, 15)
@@ -31,7 +31,7 @@ class TestPiecewiseCouponsReachThePricer(UnitTest):
     """A dated coupon schedule on a swap leg is what gets compiled."""
 
     def test_fixed_then_compounded_leg_switches_rate_kind(self):
-        swap = Swap.fixed_float_swap(
+        swap = FixedFloatSwap(
             notional=1e6, rate_index=str(SOFR), fixed_rate=0.04, tenor="5Y", as_of=Date(2026, 1, 13)
         )
         fixed = swap.receive_leg
@@ -42,10 +42,13 @@ class TestPiecewiseCouponsReachThePricer(UnitTest):
             )
         )
         piecewise = fixed.replace(coupon=switch, observation=swap.pay_leg.observation)
-        program = SwapPricer().compile(
-            [Swap(receive_leg=piecewise, pay_leg=swap.pay_leg, currency="USD", index_name=str(SOFR))]
+        piecewise.validate()
+        ki = compile_portfolio(
+            [
+                leg_spec(piecewise, 1.0, "USD.STDCSA", str(piecewise.rate_index), 0),
+                leg_spec(swap.pay_leg, -1.0, "USD.STDCSA", str(swap.pay_leg.rate_index), 0),
+            ]
         )
-        ki = program.inputs
         kinds = ki.rate_kind[ki.leg_offsets[0] : ki.leg_offsets[1]]
         self.assertEqual(kinds[0], RateKind.Fixed)
         self.assertEqual(kinds[-1], RateKind.Compounded)

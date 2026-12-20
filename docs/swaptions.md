@@ -51,39 +51,33 @@ default a swaption uses the cube named after its rate index.
 
 ## 2. Construction
 
-`Swaption.european` builds the option and its underlying swap from a handful of terms.
+`Swaption` builds the option and its underlying swap from a handful of terms.
 
 ```python
-from quant_toolkit.finance.instruments.resolution import Swaption
+from quant_toolkit.finance.products import Swaption
 
-payer = Swaption.european(
+payer = Swaption(
     notional=10e6, strike=0.045, expiry="1Y", swap_tenor="5Y", as_of=as_of,
     payer=True,
 )
-receiver = Swaption.european(
+receiver = Swaption(
     notional=10e6, strike=0.045, expiry="18M", swap_tenor="7Y", as_of=as_of,
     payer=False,
 )
-black = Swaption.european(
+black = Swaption(
     notional=10e6, strike=0.045, expiry="1Y", swap_tenor="5Y", as_of=as_of,
     payer=True, vol_name="USD.SOFR.LN",
 )
 ```
 
-- `payer=True` is the right to pay fixed; `payer=False` is the right to receive it. The flag only
-  sets the direction of the underlying swap; `swaption.payer` reads it back from there.
-- `position` is the number of options held, `1.0` by default; pass `-1.0` for a sold option.
-  PV, greeks and risk all scale with it.
-- `strike` becomes the fixed rate of the underlying swap. Use a flat fixed coupon with the
-  current pricer. An explicit schedule can survive the unit-coupon substitution and distort
-  the annuity. Scheduled strike validation and parity are [migration checks](pricing_backlog.md).
-- `vol_name` picks a cube other than the default.
-- There is no model argument. The option model follows the cube the swaption reads: a `Normal`
-  cube prices Bachelier and a `Lognormal` cube prices Black. To price the same contract under
-  the other model, point it at a cube quoted that way.
+Positive `position` buys the option and negative `position` sells it.
+`payer=True` gives the right to pay fixed. To supply an existing swap, use
+`Swaption(underlying=swap, expiry=expiry_date)`. The fixed leg determines both
+direction and strike. Equal dated rates qualify. A step-up, mixed leg or principal
+exchange fails validation. The current annuity calculation assumes coupon-only legs.
 
-The underlying is an ordinary `Swap`, available as `payer.underlying`. For the payer above the
-option expires 2027-06-01 and the swap runs 2027-06-03 to 2032-06-03.
+`vol_name` defaults to the projection key. Normal cubes use Bachelier and lognormal
+cubes use Black.
 
 ## 3. Pricing
 
@@ -196,4 +190,6 @@ risk.vol_gradient["USD.SOFR.LN"][2] * 0.01     # [7699.35], per one point of log
   affect the vol.
 - **Smile-adjusted delta.** With a smile model the vol moves when the forward moves. The plan
   is to report that as its own column next to the fixed-vol DV01 shown above.
-- **Cash settlement.**
+- **Cash settlement.** The proposed extension requires a settlement method and payment date.
+  Include exercise-dependent fees in the exercise decision. Record an unconditional premium
+  as a separate [payment](leg_design.md#fees-and-premiums).

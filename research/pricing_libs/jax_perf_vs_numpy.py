@@ -27,7 +27,8 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 from quant_toolkit.finance.dates import Date  # noqa: E402
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name  # noqa: E402
+from quant_toolkit.finance.instruments.resolver import curve_name  # noqa: E402
+from quant_toolkit.finance.products import FixedFloatSwap  # noqa: E402
 from quant_toolkit.finance.markets.context import MarketContext  # noqa: E402
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve  # noqa: E402
 from quant_toolkit.finance.pricing.calibration import (  # noqa: E402
@@ -81,7 +82,7 @@ def build_book(as_of: Date, n: int) -> list:
     for i in range(n):
         notl = float(rng.choice([1, -1]) * rng.integers(10, 200) * 1e6)
         book.append(
-            Swap.fixed_float_swap(
+            FixedFloatSwap(
                 notional=notl,
                 rate_index="USD.SOFR.1D",
                 fixed_rate=0.040 + 0.001 * (i % 5),

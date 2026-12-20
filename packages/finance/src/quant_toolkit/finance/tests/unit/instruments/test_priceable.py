@@ -3,7 +3,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.pricers import SwapPricer
@@ -24,7 +24,9 @@ class TestPriceableFunctor(UnitTest):
     def setUp(self):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
-        self.swap = Swap.fixed_float_swap(notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of)
+        self.swap = FixedFloatSwap(
+            notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
+        )
 
     def test_call_matches_pricer_path(self):
         standalone = self.swap(self.market)

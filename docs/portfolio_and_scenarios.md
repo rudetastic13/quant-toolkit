@@ -2,8 +2,7 @@
 
 > **Design proposal.** This page covers a library-level portfolio and scenario API.
 > The [pricing programs](pricing_architecture.md) already support named measures.
-> The [Excel book adapter](../apps/excel/src/quant_toolkit/xl/core/book.py) groups trades
-> for worksheet requests. The [DAG](dags/) provides dependency tracking and scenario reuse.
+> The [DAG](dags/) provides dependency tracking and scenario reuse.
 
 The proposed layer adds a **Portfolio** that collects heterogeneous instruments and routes them to their pricing
 programs, a **Scenario** that collects declarative market shocks (curves + vol surfaces),
@@ -116,14 +115,23 @@ compiled = portfolio.compile(market, backend=Backend.Numba)   # explicit hot pat
   into a `FuturesProgram`, swaptions into a `SwaptionProgram`. One compile per product
   group, not per position. A `CompiledPortfolio` keeps the row map back to the original
   position order so results always come back in book order.
-- **Positions add identity, never pricing semantics.** Notional already carries size and
-  direction on the instrument (that decision is settled). A `Position` wraps an instrument
-  with book metadata only: `trade_id`, and later book/desk/counterparty aggregation keys.
-  No quantity multiplier — two lots of the same trade are two positions or a bigger
-  notional, not a scaling factor the pricing layer has to know about.
+- **Position size.** A pricing row carries an identifier and an already sized product.
+  Apply direction and quantity once when building the product. For example, a swap's
+  signed notional already determines the size and direction of its fixed leg.
 - **Backend policy is inherited.** The portfolio passes `backend` through to each pricer and
   otherwise takes the pricer's `default_backend` — it never chooses per product itself
   (that is [engine_selection.md](engine_selection.md)'s job).
+
+### Trades and lots
+
+The trade system records each execution, its counterparty and any
+[fees or premiums](leg_design.md#fees-and-premiums). Derive positions by book and instrument
+using an explicit lot-matching rule. Retain counterparty and netting-set detail for settlement
+and exposure reporting, even when market risk offsets.
+
+**Example.** Buy 100 and 50 contracts, then sell 75 twice in the same book and contract.
+The position has zero net quantity, no open lots and 300 contracts traded. All four executions,
+realized P&L, fees and unsettled cash remain available.
 
 ---
 

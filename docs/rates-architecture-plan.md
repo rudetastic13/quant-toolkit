@@ -144,19 +144,19 @@ loan = fixed.replace(principal=Principal(
     amortization=Amortization(AmortizationType.StraightLine),
     exchange=PrincipalExchange.Both,
 ))
-swap = Swap(receive=fixed, pay=floating, funding="STDCSA")
+swap = FixedFloatSwap(fixed_leg=fixed, floating_leg=floating, funding_id="STDCSA")
 ```
 
-The [Leg package](../packages/finance/src/quant_toolkit/finance/instruments/leg/) implements `CouponEvent(start_date, coupon)`. The swap constructor is a proposal. Current products take adapted legs. The factory resolves calendar, fixing and payment conventions before building a tradable swap.
+[`FixedFloatSwap`](../packages/finance/src/quant_toolkit/finance/products/vir.py) accepts the two legs directly. Given trader terms instead, the constructor resolves the calendar, fixing and payment conventions and builds both legs. See the [worked examples](leg_design.md#build-and-edit-a-leg).
 
 ### 5.2 Rules
 
-1. **One stored shape.** Trader-style constructors (`Swap.fixed_float_swap(...)`) and inbound adapters resolve conventions. What is stored is always coupon, principal and observation. In the reference implementation's older flat contract, a standard dataclass replace of the rate left the flat field at 5% and the schedule the pricer read at 4%. The composed Leg cannot get into that state.
+1. **One stored shape.** Trader-style constructors (`FixedFloatSwap(...)`) and inbound adapters resolve conventions. What is stored is always coupon, principal and observation. In the reference implementation's older flat contract, a standard dataclass replace of the rate left the flat field at 5% and the schedule the pricer read at 4%. The composed Leg cannot get into that state.
 2. **One coupon definition.** The same `FixedCoupon` or `FloatingCoupon` is used flat or inside a dated event, so there is one validation, one document and one lowering. How fixings combine (simple, averaged, compounded) and how margin is treated belong to `FloatingCoupon`. A schedule is a sequence of dated rules. It needs no `Custom` coupon type.
 3. **Frozen to the bottom.** Protect nested schedules, dates and terms before relying on a leg as a cache key. Events and schedules are frozen. Treat shared dates and terms as read-only. Validate after the final edit.
 4. **Legs are unsigned.** The product applies pay or receive once.
 5. **Balance and settlement are separate.** An amortizing swap and a loan accrue on the same balances and differ only in `PrincipalExchange`.
-6. **Compounding and reset frequency are checked together.** They are one decision held in two objects. In the reference prototype a compounded coupon with the default observation compiled to 4 fixings over a year instead of 261.
+6. **Check compounding and reset frequency together.** A daily compounded coupon needs an observation for each applicable business day. For nonstandard swaps, model the tenor of the projected rate separately from the interval between resets.
 7. **A day count is required.** Reject a missing or unused day count on an accruing leg.
 8. **Known cash is a `Payment`.** Discount it once on its own funding curve. Keep it out of coupon and principal totals.
 
@@ -193,19 +193,18 @@ Defer checks during component construction and replacement. A product declares i
 - Enums are written by name. Renaming a member is a schema change.
 - Require `load(dump(x)) == x` and identical PV and risk for reloaded products on a fixed market.
 
-For the reference migration, the [one-time reset of unused product schemas](leg_design.md#product-serialization-reset) starts composed products at version 1. Replace those fixtures at cutover. The [shared versioning rules](../packages/common/src/quant_toolkit/common/object/README.md) continue to apply to other documents and subsequent revisions.
+See the [shared versioning rules](../packages/common/src/quant_toolkit/common/object/README.md) and [product fixtures](../packages/finance/src/quant_toolkit/finance/tests/unit/instruments/expects/serialized/).
 
 ### 5.5 Products
 
 | Product | Holds |
 |---|---|
-| Swap, FRA, deposit | Legs, funding key |
-| SOFR future | Contract code and month, a unit leg for the reference period, quantity, entry price |
-| Swaption | Underlying swap, expiry, position, settlement terms and vol cube name. The pricing model follows the cube’s quoting units |
+| Fixed/float or OIS swap | Fixed leg, floating leg, direction and funding key |
+| FRA or deposit | Rate, notional, dates, day count, currency, index and funding key. The constructor derives the legs |
+| SOFR future | Ticker, contract count, optional entry price, convexity adjustment and funding key. The ticker determines the reference leg |
+| Swaption | Underlying swap, expiry, position and optional vol cube name. The cube’s quoting units determine the pricing model |
 | Bond | One leg (fixed coupon, final exchange), security id, settlement conventions |
 | Treasury future | Contract code, delivery month, quantity, entry price, a basket key (section 11) |
-
-A product with different contractual checks or exercise rights gets its own class. A different coupon or amortization pattern is a factory on an existing product.
 
 **Vanilla swaption.** Require a single fixed strike opposite a wholly floating leg. Equal dated fixed rates qualify. A step-up has no single strike and a mixed leg fails the pairing check. Construct the unit-coupon underlying by replacing the entire fixed rule, including any dated events. Compare flat and equal-event strikes for both payer and receiver. Start with physical exercise. Cash settlement needs an explicit method and payment date. An exercise-dependent fee enters the exercise decision. An unconditional premium is a separate `Payment`.
 
@@ -261,7 +260,7 @@ flowchart LR
     X --> R["Optional cashflow report"]
 ```
 
-1. **Compile contracts.** Resolve the payment grid, applicable coupon per period, observation windows and static balances. Lower each signed leg to [`LegSpec`](../packages/finance/src/quant_toolkit/finance/pricing/kernels/compiler.py). Call `compile_portfolio` once for the batch. The direct path should bypass `Leg.to_common_instrument()`.
+1. **Compile contracts.** Resolve the payment grid, applicable coupon per period, observation windows and static balances. Lower each signed leg to [`LegSpec`](../packages/finance/src/quant_toolkit/finance/pricing/kernels/compiler.py). Call `compile_portfolio` once for the batch.
 2. **Prepare the engine.** Bind [`KernelInputs`](../packages/finance/src/quant_toolkit/finance/pricing/kernels/inputs.py) to the chosen backend, curve geometry and [parameter layout](../packages/finance/src/quant_toolkit/finance/pricing/engines/layout.py). Where log discounts are affine in the parameters, precompute query indices and coefficients. A provider must declare which interpolation schemes it supports.
 3. **Bind values.** Gather the parameter blocks in layout order. For outstanding payments, build fixed-value masks using the index publication convention and valuation cutoff. Reject a missing required fixing with the index and date. Project only the unresolved observations. Include payments due today under the initial policy and exclude earlier ones.
 4. **Execute.** Return arrays in original instrument order. Build detailed reports only on request. Copy report columns that a caller can edit so mutations cannot affect later prices.
@@ -316,6 +315,11 @@ Follow the [product and model selection policy](engine_selection.md). Choose a p
 | Autodiff | Optional independent gradient check for supported formulas. Evaluate for exotics later |
 
 Accumulate at the coarsest level the request needs. Instrument risk should avoid a dense flows-by-parameters array. Swaption risk needs separate fixed and floating leg derivatives. Allocate finer detail only when needed. Benchmark memory before and after changing the reduction. Enable threaded scenario chunks only after verifying GIL release and isolating mutable scratch buffers and caches per worker.
+
+Benchmark each change independently against the [performance gates](#14-testing-and-performance-gates).
+
+- In the [NumPy program](../packages/finance/src/quant_toolkit/finance/pricing/engines/numpy/program.py), compute signed discounted cashflows once and reuse them for leg totals and flow PVs.
+- In the [swaption pricer](../packages/finance/src/quant_toolkit/finance/pricing/pricers/swaption.py), read Greek arrays directly to avoid the deep copies made by `dataclasses.astuple`.
 
 ## 8. Graph engine
 
@@ -718,8 +722,6 @@ Use `Run.pending` and opt-in `Run.events` together with provider call counters. 
 2. **Compare from the bottom up.** Check dates, signs, rate kinds, principal flags, curve keys and observation windows exactly. Compare balances, accrual fractions, rates, discount factors, signed cash, leg totals, PV and risk with documented absolute and relative tolerances per unit. Identify the first divergent row by instrument, leg, period and event.
 3. **Switch one product at a time.** Keep the existing route callable until parity and performance gates pass. Record each intentional convention change with an independent expected result. Route the product back if a release fails those gates. Remove the old path once its last caller has moved.
 
-The reference checkout completed this sequence for the Leg migration: native composed contracts, direct lowering beside a temporary adapter, then product factories and fixtures, with the public factory calls and the `LegSpec` to `KernelInputs` interface preserved. The [pricing backlog](pricing_backlog.md) records the evidence and follow-up stages.
-
 ## 16. Delivery plan
 
 | Phase | Deliverable | Exit gate |
@@ -732,9 +734,9 @@ The reference checkout completed this sequence for the Leg migration: native com
 | 5. Bonds and Treasury futures | Bond analytics, shared universe, delivery rules, CTD selection and basis reports | Published conversion factors and independent price/yield cases match. Test ties, forced switches, basket changes and reference memory |
 | 6. Calibration graph | Infer dependencies, fork quote scenarios and build vols downstream | Shuffled order and fresh solves agree. Isolate failed solves. Reject named cycles until the joint solve passes a coupled recovery test |
 
-The reference graph pilot can run on existing compiled arrays while direct Leg compilation proceeds. Bond analytics can begin once day counts and Leg compilation pass. The calibration graph can follow hand-ordered solves because the per-curve calibrator already provides a comparison path. Joint solves are a separate extension within phase 6.
+The [pricing graph pilot](dags/DAG-Financial-Math-and-Domain-Graphs.md#delivery-sequence) can use the existing compiled arrays. For calibration, decide how to pair product instances with market quotes before inferring dependencies. Keep joint solves inside a solver node.
 
-**Later work** includes linked phases, floating level-pay, behavioural prepayments, cash-settled swaptions, SABR and smile-adjusted risk, delivery-option modelling, exotics and cross-currency products. Keep trade executions, fees, positions and lots outside this pricing plan. A zero net position can still have lots and unsettled cash.
+**Later work** includes [linked balances and prepayments](leg_design.md#later-work-and-open-questions), [cash-settled swaptions](swaptions.md#5-what-is-not-here-yet), SABR, smile-adjusted risk, delivery options, exotics and cross-currency products with per-leg funding. The [portfolio design](portfolio_and_scenarios.md#trades-and-lots) covers executions and positions.
 
 ## 17. Risks and open decisions
 
@@ -759,6 +761,7 @@ The reference graph pilot can run on existing compiled arrays while direct Leg c
 | Phase 4 | Vol units, expiry basis and sticky policy | Start with a quoted 2D grid and fixed-vol curve risk. Confirm units and basis before comparing vega |
 | Phase 5 | Delivery date, adjustment and CTD defaults | Confirm a deterministic delivery convention and the report policies in section 11.2 with the desk |
 | Apps integration | Trade identity and positions | Carry a caller-supplied row ID. Leave lot accounting with the trade system |
+| Excel integration | Product construction and worksheet inputs | Replace the retired swap factory with product constructors. Map coupon inputs to `RateKind` and request PV and leg PVs together, preserving column order and duplicates |
 
 ## Appendix A. Evidence from the reference implementation
 

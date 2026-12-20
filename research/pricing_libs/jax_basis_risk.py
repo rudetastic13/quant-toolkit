@@ -31,7 +31,8 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 from quant_toolkit.finance.dates import Date  # noqa: E402
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name  # noqa: E402
+from quant_toolkit.finance.instruments.resolver import curve_name  # noqa: E402
+from quant_toolkit.finance.products import FixedFloatSwap  # noqa: E402
 from quant_toolkit.finance.markets.context import MarketContext  # noqa: E402
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve  # noqa: E402
 from quant_toolkit.finance.pricing.calibration import (  # noqa: E402
@@ -101,7 +102,7 @@ def main() -> None:
     print(f"calibration Jacobian : {r_ff.jacobian.shape}  ∂implied/∂z (exact, one jax.jacobian)")
 
     # A SOFR-discounted Fed Funds swap.
-    swap = Swap.fixed_float_swap(
+    swap = FixedFloatSwap(
         notional=100e6,
         rate_index="USD.FEDFUND.1D",
         fixed_rate=0.041,

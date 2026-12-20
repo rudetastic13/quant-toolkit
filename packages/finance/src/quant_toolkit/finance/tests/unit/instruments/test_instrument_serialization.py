@@ -6,10 +6,10 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Deposit, Fra, SofrFuture, Swap, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
+from quant_toolkit.finance.products import Deposit, Fra, OISSwap, SofrFuture, Swaption
 
 AS_OF = Date(2026, 6, 1)
 
@@ -27,13 +27,13 @@ class TestInstrumentSerialization(UnitTest):
 
     def setUp(self):
         self.market = _market()
-        self.swap = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
+        self.swap = OISSwap(notional=1e6, fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
         self.instruments = {
             "swap": self.swap,
-            "deposit": Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
-            "fra": Fra.forward_starting(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
-            "future": SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=AS_OF),
-            "swaption": Swaption.european(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF),
+            "deposit": Deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
+            "fra": Fra(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
+            "future": SofrFuture("SFRU26", as_of=AS_OF),
+            "swaption": Swaption(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF),
         }
 
     def test_every_product_round_trips_as_an_equal_object(self):
@@ -64,13 +64,13 @@ class TestInstrumentSerialization(UnitTest):
         self.assertIn("_program", self.swap.__dict__)
         doc = self.swap.serialize()
         self.assertNotIn("_program", doc)
-        self.assertEqual(set(doc) - {"__type__", "__version__"}, {"receive_leg", "pay_leg", "currency", "index_name", "funding_id"})
+        self.assertEqual(set(doc) - {"__type__", "__version__"}, {"fixed_leg", "floating_leg", "receive_fixed", "funding_id"})
 
     def test_legs_are_stored_as_composed_terms(self):
         doc = self.swap.serialize()
-        for side in ("receive_leg", "pay_leg"):
+        for side in ("fixed_leg", "floating_leg"):
             self.assertEqual(doc[side]["__type__"], "Leg")
             self.assertIn(doc[side]["coupon"]["__type__"], {"FixedCoupon", "FloatingCoupon"})
             self.assertEqual(doc[side]["principal"]["__type__"], "Principal")
-        back = Swap.deserialize(doc)
-        self.assertEqual((back.receive_leg, back.pay_leg), (self.swap.receive_leg, self.swap.pay_leg))
+        back = OISSwap.deserialize(doc)
+        self.assertEqual((back.fixed_leg, back.floating_leg), (self.swap.fixed_leg, self.swap.floating_leg))

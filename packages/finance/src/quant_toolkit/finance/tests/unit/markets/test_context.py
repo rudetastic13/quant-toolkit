@@ -4,7 +4,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CompositeCurve, YieldCurve, ZeroCurve, bp
@@ -315,9 +315,9 @@ class TestMarketContext(UnitTest):
         self.assertAlmostEqual(self.rates.continuous_forward_rate(CURVE, starts, ends)[0], 0.04, places=10)
 
     def test_par_swap_rate_prices_unit_fixed_swap_to_zero(self):
-        template = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.0, tenor="3Y", as_of=self.as_of)
+        template = FixedFloatSwap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.0, tenor="3Y", as_of=self.as_of)
         par = self.rates.par_swap_rate(template)
-        swap = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=par, tenor="3Y", as_of=self.as_of)
+        swap = FixedFloatSwap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=par, tenor="3Y", as_of=self.as_of)
         self.assertAlmostEqual(SwapPricer().price([swap], self.market).pv, 0.0, places=8)
 
     def test_simple_rate_on_a_discount_curve_needs_a_day_count(self):

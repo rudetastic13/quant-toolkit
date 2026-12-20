@@ -10,3 +10,4 @@ class InstrumentValidationType(StrEnum):
     InvalidProjection = "invalid_projection"
     InvalidCoupon = "invalid_coupon"
     InvalidPrincipal = "invalid_principal"
+    InvalidPairing = "invalid_pairing"

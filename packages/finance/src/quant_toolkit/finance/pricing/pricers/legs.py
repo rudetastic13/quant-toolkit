@@ -1,14 +1,4 @@
-"""LegPricer — the one lowering from leg-bearing instruments to a compiled program.
-
-Any instrument that exposes ``legs`` (``(Leg, sign)`` pairs), ``currency``, ``index_name``
-and ``funding_id`` prices here: swaps, deposits, FRAs, futures underlyings.  Lowering resolves each leg's payment and observation grids, the governing coupon
-per period, balances, principal flows and curve names into a numeric ``LegSpec``; the compiler
-then only assembles portfolio arrays.  The market is passed to ``price`` (never stored on the
-instrument), so the same compiled program reprices across scenarios cheaply.
-
-Products validate their legs; lowering assumes valid terms and checks only what needs the
-generated grid.
-"""
+"""Lower signed legs into market-independent cashflow and observation arrays."""
 
 from __future__ import annotations
 
@@ -17,15 +7,14 @@ from typing import Protocol, Sequence, runtime_checkable
 import numpy as np
 
 from quant_toolkit.common.registry import register_with
-from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Term
 from quant_toolkit.finance.dates.term import TermType
 from quant_toolkit.finance.instruments.enums import AmortizationType, MarginTreatment
 from quant_toolkit.finance.instruments.leg import CouponSchedule, FixedCoupon, Leg, NotionalSchedule
 from quant_toolkit.finance.instruments.leg.coupon import Coupon
 from quant_toolkit.finance.instruments.priceable import pricer_registry
-from quant_toolkit.finance.instruments.resolution.builders import Deposit, Fra, Swap
-from quant_toolkit.finance.instruments.resolution.resolver import curve_name, funding_curve_name
+from quant_toolkit.finance.instruments.resolver import funding_curve_name
+from quant_toolkit.finance.products import Deposit, FixedFloatSwap, Fra
 from quant_toolkit.finance.instruments.schedules.amortization import (
     dated_balances,
     generated_balances,
@@ -50,7 +39,6 @@ class LegInstrument(Protocol):
     """A contract made of signed legs plus the labels that resolve its curves."""
 
     currency: str
-    index_name: str
     funding_id: str
 
     @property
@@ -69,29 +57,13 @@ def _bound(value: float | None, sentinel: float) -> float:
     return sentinel if value is None else float(value)
 
 
-def projection_curve_name(leg: Leg, default: str) -> str:
-    """The leg's projection curve: its ``rate_index`` key (``'USD.SOFR.1D'``) when set, else ``default``.
-
-    Lets a basis swap's legs project off different indices without any product-level field.
-
-    Raises
-    ------
-    ValueError
-        If the label is not a projection key (``CCY.INDEX.TENOR``).
-    """
-    label = leg.rate_index
-    if not label:
-        return default
-    try:
-        key = CurveKey.parse(label)
-    except ValueError as exc:
-        raise ValueError(f"leg rate_index {label!r} is not a curve key: {exc}") from None
-    if key.is_discount:
-        raise ValueError(f"leg rate_index {label!r} is a discount key; a floating leg projects off 'CCY.INDEX.TENOR'")
-    return str(key)
+def projection_curve_name(leg: Leg, default: str | None = None) -> str | None:
+    """Use the projection key validated by the floating coupon."""
+    key = leg.rate_index
+    return str(key) if key is not None else default
 
 
-def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str, instrument: int) -> LegSpec:
+def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str | None, instrument: int) -> LegSpec:
     """Lower one leg to numbers: grids, per-period coupon terms, balances and principal flows.
 
     Parameters
@@ -102,7 +74,7 @@ def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str, 
         +1 receive, -1 pay.
     discount_curve : str
         Funding curve name.
-    projection_curve : str
+    projection_curve : str or None
         Projection curve name for index-linked periods, usually from ``projection_curve_name``.
         Ignored on a wholly fixed leg.
     instrument : int
@@ -215,7 +187,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
     )
 
 
-@register_with(pricer_registry, Swap, overwrite=True)
+@register_with(pricer_registry, FixedFloatSwap, overwrite=True)
 @register_with(pricer_registry, Deposit, overwrite=True)
 @register_with(pricer_registry, Fra, overwrite=True)
 class LegPricer:
@@ -227,9 +199,8 @@ class LegPricer:
         legs: list[LegSpec] = []
         for index, instrument in enumerate(instruments):
             discount = funding_curve_name(instrument.currency, instrument.funding_id)
-            projection = curve_name(instrument.currency, instrument.index_name)
             for leg, sign in instrument.legs:
-                legs.append(leg_spec(leg, sign, discount, projection_curve_name(leg, projection), index))
+                legs.append(leg_spec(leg, sign, discount, projection_curve_name(leg), index))
         return PricingProgram(inputs=compile_portfolio(legs), backend=select_backend(backend, self.default_backend))
 
     def price(self, instruments: Sequence[LegInstrument], market, *, backend: Backend | None = None) -> PricingResult:

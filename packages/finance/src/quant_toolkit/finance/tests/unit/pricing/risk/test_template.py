@@ -5,7 +5,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import SofrFuture, Swap
+from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve, bp, dates_to_x
 from quant_toolkit.finance.pricing.calibration import (
@@ -61,9 +61,9 @@ def _market() -> MarketContext:
 
 def _book():
     return [
-        Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
-        Swap.fixed_float_swap(notional=-40e6, rate_index="USD.SOFR.1D", fixed_rate=0.042, tenor="12Y", as_of=AS_OF),
-        Swap.fixed_float_swap(notional=25e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="18M", as_of=AS_OF),
+        FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
+        FixedFloatSwap(notional=-40e6, rate_index="USD.SOFR.1D", fixed_rate=0.042, tenor="12Y", as_of=AS_OF),
+        FixedFloatSwap(notional=25e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="18M", as_of=AS_OF),
     ]
 
 
@@ -256,7 +256,7 @@ class TestRiskTemplate(UnitTest):
         M = bound.jacobian @ bound.basis
         np.testing.assert_array_equal(M[:4, 4], 0.0)  # SOFR quotes ignore the basis node
         self.assertNotEqual(M[4, :4].tolist(), [0.0] * 4)  # the FF par rate depends on SOFR nodes
-        ff_swap = Swap.fixed_float_swap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
+        ff_swap = FixedFloatSwap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
         program = SwapPricer().compile([ff_swap])
         risk = bound.quote_risk(pillar_risk(program, self.market))
         self.assertLess(risk.values[0, 4], 0.0)  # receiver: basis up, PV down
@@ -267,7 +267,7 @@ class TestRiskTemplate(UnitTest):
             np.testing.assert_allclose(pv, risk.values[:, k], rtol=2e-6, atol=1e-3)
 
     def test_uncovered_curves_are_reported_not_dropped(self):
-        ff_swap = Swap.fixed_float_swap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
+        ff_swap = FixedFloatSwap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
         pillar = pillar_risk(SwapPricer().compile([ff_swap]), self.market)
         risk = self.identity.bind(self.market).quote_risk(pillar)
         self.assertEqual(list(risk.uncovered), [FEDFUND])

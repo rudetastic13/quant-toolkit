@@ -9,7 +9,8 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name
+from quant_toolkit.finance.instruments.resolver import curve_name
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.pricers import SwapPricer
@@ -44,9 +45,9 @@ class TestJaxEngineParity(UnitTest):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.book = [
-            Swap.fixed_float_swap(notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
-            Swap.fixed_float_swap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.045, tenor="7Y", as_of=self.as_of),
-            Swap.fixed_float_swap(notional=5e6, rate_index="USD.SOFR.1D", fixed_rate=0.038, tenor="3Y", as_of=self.as_of,
+            FixedFloatSwap(notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
+            FixedFloatSwap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.045, tenor="7Y", as_of=self.as_of),
+            FixedFloatSwap(notional=5e6, rate_index="USD.SOFR.1D", fixed_rate=0.038, tenor="3Y", as_of=self.as_of,
                  index_floor=0.0, cap=0.06, floor=0.005),
         ]
         self.program = SwapPricer().compile(self.book)

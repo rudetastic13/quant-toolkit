@@ -191,12 +191,12 @@ market["USD.STDCSA"] = sofr                                           # the same
 ### 7.1 Swaps — linear rates, engines interchangeable behind one program
 
 ```python
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.pricing.pricers import SwapPricer
 from quant_toolkit.finance.pricing.types import Backend
 
-recv_5y = Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y",  as_of=as_of)
-pay_10y = Swap.fixed_float_swap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=as_of)
+recv_5y = FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y",  as_of=as_of)
+pay_10y = FixedFloatSwap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=as_of)
 
 # Requests via the Priceable functor — compiled once on first call, repriced thereafter.
 # 'pv' / 'leg_pvs' are free (one kernel pass); 'cashflows' is opt-in report assembly.
@@ -215,12 +215,12 @@ hot.price(market).instrument_pv       # identical to ~1e-7 absolute (1e-13 relat
 ### 7.2 Swaptions — same wiring, the cube's units pick the kernel
 
 ```python
-from quant_toolkit.finance.instruments.resolution import Swaption
+from quant_toolkit.finance.products import Swaption
 from quant_toolkit.finance.pricing.pricers import SwaptionPricer
 
-payer_n = Swaption.european(notional=50e6, strike=0.040, expiry="1Y", swap_tenor="5Y", as_of=as_of,
+payer_n = Swaption(notional=50e6, strike=0.040, expiry="1Y", swap_tenor="5Y", as_of=as_of,
                             payer=True)                                # -> USD.SOFR.1D (Normal: Bachelier)
-recv_ln = Swaption.european(notional=50e6, strike=0.040, expiry="1Y", swap_tenor="5Y", as_of=as_of,
+recv_ln = Swaption(notional=50e6, strike=0.040, expiry="1Y", swap_tenor="5Y", as_of=as_of,
                             payer=False, vol_name="USD.SOFR.LN")       # -> Lognormal: Black
 
 sw_prog = SwaptionPricer().compile([payer_n, recv_ln])   # unit-coupon swap program underneath

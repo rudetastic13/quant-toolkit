@@ -10,7 +10,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import DayCountMethod, period_fractions
 
 if TYPE_CHECKING:
-    from quant_toolkit.finance.instruments.resolution import Swap
+    from quant_toolkit.finance.products import FixedFloatSwap
     from quant_toolkit.finance.markets.context import MarketContext
 
 FloatArray = np.ndarray
@@ -213,7 +213,7 @@ class RateGenerator:
             raise ZeroDivisionError("unit fixed-leg annuity is zero; par rate is undefined.")
         return -floating_pv / fixed_pv
 
-    def par_swap_rate(self, swap: Swap) -> float:
+    def par_swap_rate(self, swap: FixedFloatSwap) -> float:
         """Generate the par fixed rate for a resolved fixed-versus-floating swap.
 
         The ``par_coupon`` measure: the flat fixed coupon that makes the swap's PV zero.

@@ -54,6 +54,11 @@ class TestAlignedResetWindows(UnitTest):
 
 class TestSuperPeriodResetWindows(UnitTest):
 
+    def test_one_reset_covers_every_quarter(self):
+        schedule = _build(reset_frequency=Frequency.Once, fixing_type=FixingType.Arrears)
+        np.testing.assert_array_equal(schedule.reset_starts, np.full(8, schedule.accrual_starts[0]))
+        np.testing.assert_array_equal(schedule.reset_ends, np.full(8, schedule.accrual_ends[-1]))
+
     def _monthly_pay_annual_reset(self, fixing_type):
         return _build(
             frequency=Frequency.Monthly, reset_frequency=Frequency.Annually,

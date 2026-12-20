@@ -5,7 +5,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import SofrFuture, Swap, Swaption
+from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve, bp
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
@@ -54,8 +54,8 @@ class TestPillarRiskAdapters(UnitTest):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.book = [
-            Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
-            Swap.fixed_float_swap(notional=-50e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="3Y", as_of=self.as_of),
+            FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
+            FixedFloatSwap(notional=-50e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="3Y", as_of=self.as_of),
         ]
 
     def test_leg_program_matches_numba_risk_per_block(self):
@@ -74,7 +74,7 @@ class TestPillarRiskAdapters(UnitTest):
 
     def test_futures_program_matches_the_door_and_handles_an_expired_contract(self):
         expired = SofrFuture(  # settled a year ago; the factory refuses these, a book can still hold one
-            contract="SR3", month="2025-03", entry_price=96.0
+            "SFRH25", entry_price=96.0
         )
         self.assertEqual((expired.ref_start, expired.ref_end), (Date(2025, 3, 19), Date(2025, 6, 18)))
         strip = [
@@ -94,7 +94,7 @@ class TestPillarRiskAdapters(UnitTest):
         self.assertEqual(risk.pv[2], 0.0)  # no entry price
 
     def test_swaption_program_matches_the_door(self):
-        option = Swaption.european(
+        option = Swaption(
             notional=1e6,
             strike=0.04,
             expiry="1Y",

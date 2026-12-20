@@ -5,7 +5,7 @@ from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.context import MarketContext
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.pricing.pricers import SwapPricer
 from quant_toolkit.finance.pricing.risk import Sensitivities
 
@@ -26,7 +26,7 @@ class TestDv01(UnitTest):
     def setUp(self):
         self.mkt = _market()
         self.program = SwapPricer().compile(
-            [Swap.fixed_float_swap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF)]
+            [FixedFloatSwap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF)]
         )
         self.sens = Sensitivities(self.program, self.mkt)
 
@@ -54,7 +54,7 @@ class TestKeyRateDurations(UnitTest):
     def setUp(self):
         self.mkt = _market()
         self.program = SwapPricer().compile(
-            [Swap.fixed_float_swap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF)]
+            [FixedFloatSwap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF)]
         )
         self.sens = Sensitivities(self.program, self.mkt)
 
@@ -72,8 +72,8 @@ class TestKeyRateDurations(UnitTest):
 
     def test_two_instruments_independent_ladders(self):
         program = SwapPricer().compile([
-            Swap.fixed_float_swap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF),
-            Swap.fixed_float_swap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=AS_OF),
+            FixedFloatSwap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="10Y", as_of=AS_OF),
+            FixedFloatSwap(notional=100, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=AS_OF),
         ])
         ladder = Sensitivities(program, self.mkt).key_rate_durations("USD.SOFR.1D")
         self.assertEqual(ladder.krd.shape, (2, 3))

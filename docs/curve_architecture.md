@@ -163,13 +163,13 @@ before it can participate in analytic quote risk.
 ## Pricing and rate generation
 
 ```python
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets import RateGenerator
 from quant_toolkit.finance.pricing.pricers import SwapPricer
 from quant_toolkit.finance.pricing.risk import NumbaRisk
 from quant_toolkit.finance.pricing.types import Backend
 
-template = Swap.fixed_float_swap(
+template = FixedFloatSwap(
     notional=100e6,
     rate_index="USD.SOFR.1D",
     fixed_rate=0.0,
@@ -177,7 +177,7 @@ template = Swap.fixed_float_swap(
     as_of=as_of,
 )
 par = RateGenerator(market).par_swap_rate(template)
-swap = Swap.fixed_float_swap(
+swap = FixedFloatSwap(
     notional=100e6,
     rate_index="USD.SOFR.1D",
     fixed_rate=par,

@@ -8,9 +8,9 @@ import numpy as np
 
 from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.priceable import pricer_registry
-from quant_toolkit.finance.instruments.resolution.futures import SofrFuture
+from quant_toolkit.finance.products import SofrFuture
 from quant_toolkit.finance.pricing.engines import select_backend
-from quant_toolkit.finance.instruments.resolution.resolver import curve_name, funding_curve_name
+from quant_toolkit.finance.instruments.resolver import funding_curve_name
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.pricers.legs import leg_spec
 from quant_toolkit.finance.pricing.pricers.protocol import (
@@ -85,12 +85,15 @@ class FuturesProgram:
         if not futures:
             raise ValueError("FuturesPricer requires at least one future")
         self.futures = tuple(futures)
+        self._convexity = np.array([f.convexity for f in futures], dtype=np.float64)
+        # Missing entry prices propagate NaN into P&L only.
+        self._entry = np.array([f.entry_price for f in futures], dtype=np.float64)
+        self._point_value = np.array([f.point_value for f in futures], dtype=np.float64)
+        self._contracts = np.array([f.contracts for f in futures], dtype=np.float64)
         legs = []
         for inst, future in enumerate(futures):
             discount = funding_curve_name(future.currency, future.funding_id)
-            projection = curve_name(future.currency, future.index_name)
-            for leg, sign in future.legs:
-                legs.append(leg_spec(leg, sign, discount, projection, inst))
+            legs.append(leg_spec(future.leg, 1.0, discount, str(future.rate_index), inst))
         self.program = PricingProgram(compile_portfolio(legs), backend=backend)
 
     @property
@@ -98,28 +101,14 @@ class FuturesProgram:
         return len(self.futures)
 
     def price(self, market, requests: Sequence[str] | None = None, **settings) -> FuturesPricingResult:
-        """Model rate, model price, P&L, forward rate and convexity adjustment per contract.
-
-        ``requests`` is checked against the known vocabulary; those five come from one pass and
-        are always populated.  ``zero_ladder`` (the P&L gradient as a :class:`PillarRisk`) runs
-        the Numba adjoint and is computed only when named.
-        """
+        """Price the strip. One price basis point is 0.01 price points."""
         asked = resolve_requests(requests, self.measures, FuturesPricingResult.fields)
         raw = self.program.reprice(market)
-        convexity = np.array([future.convexity for future in self.futures], dtype=np.float64)
-        rate = raw.rate + convexity
+        rate = raw.rate + self._convexity
         price = 100.0 * (1.0 - rate)
-        pnl = np.full(rate.shape, np.nan, dtype=np.float64)
-        for i, future in enumerate(self.futures):
-            if future.entry_price is not None:
-                pnl[i] = (
-                    (price[i] - future.entry_price)
-                    / 0.01
-                    * future.point_value
-                    * future.contracts
-                )
+        pnl = (price - self._entry) / 0.01 * self._point_value * self._contracts
         result = FuturesPricingResult(
-            model_rate=rate, model_price=price, pnl=pnl, forward_rate=raw.rate, convexity=convexity
+            model_rate=rate, model_price=price, pnl=pnl, forward_rate=raw.rate, convexity=self._convexity.copy()
         )
         result.extras.update(on_demand(self, market, asked, settings=settings))
         return result
@@ -143,9 +132,7 @@ class FuturesProgram:
         rate_grad = np.zeros_like(flow_grad)
         rate_grad[live] = flow_grad[live] / scale[live][:, None]
         price_grad = -100.0 * rate_grad
-        pnl_grad = np.empty_like(price_grad)
-        for i, future in enumerate(self.futures):
-            pnl_grad[i] = price_grad[i] / 0.01 * future.point_value * future.contracts
+        pnl_grad = price_grad / 0.01 * self._point_value[:, None] * self._contracts[:, None]
         return FuturesRiskResult(rate_grad, price_grad, pnl_grad)
 
     def pillar_gradient(self, market) -> PillarGradient:
