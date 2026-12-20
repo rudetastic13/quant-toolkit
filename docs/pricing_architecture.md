@@ -282,9 +282,12 @@ and discount keys. The caller's market stays unchanged.
   and `implied(market)` — the model value of *that same measure*. The **residual measure
   lives on the instrument**, not the calibrator: `SwapHelper` → par rate, `DepositHelper` /
   `FraHelper` → simple money-market rate, `FuturesHelper` → convexity-adjusted rate,
-  `SpreadHelper` → par-rate difference. Deposits/FRAs use `RateGenerator.simple_rate`;
-  swaps compile once and reprice, reading par off the leg PVs by **iterating** the
-  instrument's legs (fixed vs floating), never by positional index.
+  `SpreadHelper` → the `par_spread` of one `BasisSwap`. Deposits and FRAs use
+  `RateGenerator.simple_rate`. A basis swap solves for the additive annual spread
+  on the quoted leg using its signed discounted accruals. For two tenors of one
+  family the shorter tenor carries the spread by default. Other pairs default
+  to the pay index. Set `spread_on="receive"` or `"pay"` to specify the quoted leg
+  before applying the notional sign.
 - **Residuals are quote-space, not PV.** `PV = 0` is the underlying concept (a par swap is
   worth zero), but the number handed to the solver is in **rate units** (`implied − quote`).
   This is the production norm (QuantLib `RateHelper::impliedQuote`, Strata par quotes): PV

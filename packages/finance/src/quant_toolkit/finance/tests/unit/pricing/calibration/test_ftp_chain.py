@@ -69,7 +69,7 @@ class TestFtpChain(UnitTest):
         self.assertAlmostEqual(helper.quote.value, ust_par - sofr_par, places=14)
         self.assertAlmostEqual(helper.quote.value, ASW, delta=1e-4)  # a flat 20bp log-DF spread read on the fixed leg's basis
         self.assertEqual(helper.curve, UST)
-        self.assertEqual(helper.pillar_date, helper.swap.pillar_date)
+        self.assertEqual(helper.pillar_date, np.datetime64("2029-06-04"))  # Sunday maturity rolls to Monday
         self.assertEqual(helper.quote.kind, QuoteKind.ParSpread)
         self.assertAlmostEqual(helper.residual(self.truth), 0.0, places=14)
 

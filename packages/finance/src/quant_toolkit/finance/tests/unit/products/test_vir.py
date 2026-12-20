@@ -2,14 +2,20 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from quant_toolkit.common.object import ValidationException
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, Frequency
 from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, RateKind
+from quant_toolkit.finance.instruments.priceable import compile_instruments
+from quant_toolkit.finance.markets.context import MarketContext
+from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.calibration import swap_helper
-from quant_toolkit.finance.products import FixedFloatSwap, OISSwap
+from quant_toolkit.finance.pricing.engines import has_program
+from quant_toolkit.finance.pricing.types import Backend
+from quant_toolkit.finance.products import BasisSwap, FixedFloatSwap, OISSwap
 
 pytestmark = pytest.mark.unit
 TERMS = dict(fixed_rate=0.04, as_of=Date(2026, 6, 1), tenor="5Y")
@@ -76,3 +82,58 @@ def test_malformed_coupon_events_preserve_independent_validation_findings():
     with pytest.raises(ValidationException) as exc:
         replace(swap, floating_leg=malformed, fixed_leg=None)
     assert {issue.path for issue in exc.value.result.failures} >= {"fixed_leg", "floating_leg.coupon.events[0]"}
+
+
+def test_tenor_basis_quotes_the_shorter_index_unless_overridden():
+    terms = dict(
+        receive_index="USD.CME-TERM-SOFR.1M",
+        pay_index="USD.CME-TERM-SOFR.3M",
+        notional=1e6,
+        spread=0.001,
+        as_of=TERMS["as_of"],
+        tenor="2Y",
+    )
+    assert BasisSwap(**terms).receive_leg.coupon.spread == 0.001
+    assert BasisSwap(**terms, spread_on="pay").pay_leg.coupon.spread == 0.001
+
+
+def test_basis_swap_selects_an_index_even_at_zero_spread():
+    terms = dict(receive_index="FEDFUND", pay_index="SOFR", notional=1e6, as_of=TERMS["as_of"], tenor="2Y")
+    swap = BasisSwap(**terms, spread_on="receive")
+    assert swap.receive_leg.principal is swap.pay_leg.principal
+    assert BasisSwap.from_json(swap.to_json()) == swap
+    with pytest.raises(ValidationException, match="indices must differ"):
+        BasisSwap(**(terms | {"receive_index": "USD.SOFR.1D"}))
+    with pytest.raises(ValueError, match="spread_on"):
+        BasisSwap(**terms, spread_on="neither")
+    with pytest.raises(ValidationException, match="floating leg"):
+        replace(swap, pay_leg=OISSwap(notional=1e6, **TERMS).fixed_leg)
+
+
+@pytest.mark.parametrize("spread_on", ["receive", "pay"])
+def test_par_spread_zeroes_unequal_schedules_in_a_mixed_book(spread_on):
+    as_of = TERMS["as_of"]
+    term, sofr = "USD.CME-TERM-SOFR.3M", "USD.SOFR.1D"
+    dates = np.array(["2026-06-01", "2036-06-01"], dtype="datetime64[D]")
+    funding = YieldCurve.build(dates, np.array([1.0, 0.72]), key=sofr)
+    projection = YieldCurve.build(dates, np.array([1.0, 0.68]), key=term)
+    market = MarketContext(as_of, {sofr: funding, "USD.STDCSA": funding, term: projection})
+    terms = dict(receive_index=term, pay_index=sofr, as_of=as_of, tenor="5Y", spread_on=spread_on)
+    swap = BasisSwap(**terms, notional=1e6, spread=0.001)
+    reverse = BasisSwap(**terms, notional=-1e6, spread=0.001)
+    assert swap.receive_leg.payment_frequency is Frequency.Quarterly
+    assert swap.pay_leg.payment_frequency is Frequency.Annually
+    assert reverse.receive_leg == swap.pay_leg
+    assert reverse.pay_leg == swap.receive_leg
+
+    book = compile_instruments([swap, OISSwap(notional=1e6, **TERMS), reverse])
+    result = book.price(market, ["par_spread"])
+    par, other, reversed_par = result.get("par_spread")
+    assert np.isnan(other)
+    assert par == pytest.approx(reversed_par, abs=1e-14)
+    assert result.instrument_pv[0] == pytest.approx(-result.instrument_pv[2], abs=1e-8)
+    at_par = BasisSwap(**terms, notional=1e6, spread=par)
+    assert at_par(market, ["pv"]).pv == pytest.approx(0.0, abs=1e-8)
+    if has_program(Backend.Numba):
+        compiled = book.price(market, ["par_spread"], backend=Backend.Numba)
+        np.testing.assert_allclose(compiled.get("par_spread"), result.get("par_spread"), atol=1e-12, rtol=0)
