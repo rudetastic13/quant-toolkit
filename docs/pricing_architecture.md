@@ -1,12 +1,9 @@
 # Pricing Architecture
 
-How a raw trade record becomes a price — from a row of data, through an instrument, into a
-compiled `PricingProgram`, repriced against market data. This document lays out the flow,
-the design decisions, and the patterns in play.
-
-Products are built from composed `Leg` contracts, which `leg_spec` lowers directly to
-`LegSpec`. The [composed leg design](leg_design.md) records the decision and the migration.
-See the [pricing work plan](pricing_backlog.md) for migration checks.
+Product constructors resolve trader terms into [composed legs](leg_design.md).
+`leg_spec` lowers each signed leg to `LegSpec`. A compiled `PricingProgram` can then reprice
+the same cashflows against compatible markets. The [architecture plan](rates-architecture-plan.md#16-delivery-plan)
+tracks the next steps.
 
 > **Backends & risk:** [engine_selection.md](engine_selection.md) — how a pricer's numeric
 > backend is determined by the product's model (and why greeks must come from that same engine).
@@ -57,40 +54,18 @@ Call `program.price(market, requests)` for product results and `result.get(name)
 measure. `PricingProgram.reprice` below is the lower-level leg kernel call.
 
 
-From a table of trades to a price. The `Factory` is illustrative — any mapping from a raw
-record to an instrument; in practice `Swap.fixed_float_swap(...)` *is* a convention-resolving
-factory.
+Product constructors resolve conventions and validate the resulting legs.
+Compilation builds reusable arrays. Each market supplies curves and fixings for repricing.
 
 ```mermaid
 flowchart LR
-    T["Trade table<br/>(rows of raw fields)"]
-    ROW["row -> dict"]
-    FACT["InstrumentFactory<br/>(illustrative; registry-dispatched)"]
-    SWAP["Swap.fixed_float_swap(...)<br/>resolve conventions"]
-    RS["Swap<br/>receive_leg / pay_leg<br/>(pure contract, no curve)"]
-    BOX["container<br/>(list of instruments)"]
-    COMP["SwapPricer.compile(...)"]
-    PP["PricingProgram<br/>(columnar KernelInputs)"]
-    MKT["MarketContext<br/>(yield curves / vols)"]
-    RES["PricingResult<br/>(PV, leg PVs, cashflows)"]
-
-    T --> ROW --> FACT --> SWAP --> RS
-    FACT -. "already fully specified" .-> BOX
-    RS --> BOX --> COMP --> PP
-    MKT -- "reprice(market)" --> PP
-    PP --> RES
+    Terms[Trader terms] --> Product[FixedFloatSwap]
+    Legs[Explicit legs] --> Product
+    Product --> Compile[LegPricer.compile]
+    Compile --> Program[PricingProgram]
+    Market[MarketContext] --> Reprice
+    Program --> Reprice --> Result[PricingResult]
 ```
-
-Reading it:
-- **Row -> dict -> Factory -> Instrument.** A trade record is just data. A factory turns one
-  record into an instrument. For a swap, `Swap.fixed_float_swap(...)` resolves market conventions
-  from `(currency, index)` so the trader supplies ~4 fields, not ~25.
-- **Resolve, or push to a container.** A `Swap` is a pure-data contract. Many of
-  them collect into a plain container (a list — *not* a "Portfolio"; that word is reserved
-  for the book layer designed in [portfolio_and_scenarios.md](portfolio_and_scenarios.md)).
-- **Compile -> PricingProgram.** `SwapPricer.compile` lowers the instruments into one
-  columnar `KernelInputs` and wraps it as a `PricingProgram`.
-- **Reprice with market.** `PricingProgram.reprice(market)` is the cheap, repeatable step.
 
 ---
 
@@ -101,7 +76,7 @@ flowchart TB
     subgraph CONTRACT["Contract layer — no market data"]
         CONV["ConventionRegistry<br/>(ccy, index) -> IndexFamily (curve layer)<br/>+ MarketConventions beside it (instrument layer)"]
         CI["Leg<br/>(coupon, principal, observation)"]
-        RS2["Swap"]
+        RS2["FixedFloatSwap"]
     end
     subgraph MARKET["Market layer"]
         MC["MarketContext"]
@@ -217,7 +192,7 @@ basis ladders when a term curve shares a SOFR base.
 | Pattern | Where | Why |
 |---|---|---|
 | **Registry + Factory** | `common/registry.py`; `program_registry` keyed `Backend` (whole-portfolio engines); `kernel_registry` keyed `(kernel_id, Backend)` (narrow option kernels); `ConventionRegistry` keyed `(ccy, index)` | Pluggable dispatch; add an engine (a primal-only Rust program, say) or a convention without touching call sites. |
-| **Resolved contracts** | `Swap`, `Deposit`, `Fra`, `SofrFuture` over composed `Leg` terms | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. Products validate their legs. |
+| **Resolved contracts** | `FixedFloatSwap`, `OISSwap`, `Deposit`, `Fra`, `SofrFuture` over composed `Leg` terms | Swaps, deposits and FRAs use `LegPricer`. The futures program lowers the reference period as a unit-notional leg and computes the quoted price and P&L. Products validate their legs. |
 | **One coupon definition** | `Leg.coupon`: a `FixedCoupon`, a `FloatingCoupon` or a dated `CouponSchedule` of them | The same rule is used flat or inside a dated event, so a step-up or fixed→float switch is a schedule, not a separate coupon type. Replacing the coupon replaces the whole rule, dated events included. Balances follow the same pattern: `Principal.amortization` is an `Amortization` rule or a dated `NotionalSchedule`. |
 | **Functor instruments (`Priceable`)** | `instruments/priceable.py`; `swap(market, requests=None)`, `deposit(market)`, `fra(market)`, `future(market)`, `swaption(market)` | An instrument is a standalone calculator routed through the same compile→reprice machinery — compiled once on first call, cached, then repriced per market. Each instrument class resolves its pricer through `pricer_registry` (`compile_instruments`); requests are lenient, so a measure a product does not answer reads `None`. |
 | **Lowering (source → IR → kernel)** | `leg_spec` resolves a leg to `LegSpec`; `compile_portfolio` assembles columns | One authored source of truth (the schedule); `leg_spec` lowers each distinct event once into per-period `CouponTerms` and resolves balances and principal flows, so the columnar form is *derived*, never hand-authored. Principal flows are fixed rows with `rate = period_frac = 1`, so no kernel knows about them. |
@@ -226,7 +201,7 @@ basis ladders when a term curve shares a SOFR base.
 | **Flatten-and-reduce** | rate kernels + dcf reducer | Ragged per-fixing work becomes segmented `reduceat`; no per-flow Python. |
 | **Sentinel encoding** | `cap=+inf`, `floor/index_floor=-inf`, `proj_curve=-1` | Branchless shaping; a genuine `0.0` bound is distinct from "no bound" (`None`). |
 | **Shared shaping algebra** | `pricing/kernels/shaping.py` — `shape_float`, `prep_obs`, `shape_period` | One implementation of the index_floor→spread→floor→cap algebra, `xp`-parameterized (numpy or `jnp`) and jit-safe, consumed by the numpy compiler and the JAX program (the Numba kernel mirrors it scalar-wise and is held to parity in CI) — they can't drift. |
-| **Convention resolution** | `Swap.fixed_float_swap(...)` + `ConventionRegistry` | Trader fills ~4 fields; the `(currency, index)` `MarketConventions` bundle (`quant_toolkit.finance.instruments.conventions`: per-leg / per-product tiers) does the rest. The bundle is registered beside the `IndexFamily` the curve layer reads (`quant_toolkit.finance.conventions`), so curves never import instruments. |
+| **Convention resolution** | `FixedFloatSwap(...)` + `ConventionRegistry` | Trader fills ~4 fields; the `(currency, index)` `MarketConventions` bundle (`quant_toolkit.finance.instruments.conventions`: per-leg / per-product tiers) does the rest. The bundle is registered beside the `IndexFamily` the curve layer reads (`quant_toolkit.finance.conventions`), so curves never import instruments. |
 | **Market as a Mapping** | `MarketContext` | `market[key] = curve` assembles; `with_curve` / `bump` return frozen copies that propagate through composites by object identity; `VolNamespace` keeps the versioned-store pattern for surfaces. |
 
 ---
@@ -283,32 +258,12 @@ basis ladders when a term curve shares a SOFR base.
   `RiskEngine` front door that dispatches between them per
   [engine_selection.md](engine_selection.md) §7 — the clean replacement for the legacy
   rebuild-per-pillar KRD.
-- **Amortisation.** Built Oct 2026. `LegSpec.notional` is a per-period array and `principal_flows`
-  derives the principal cash from it: under `PrincipalExchange.Final` each drop in outstanding
-  notional is paid on its payment date, so a bullet repays once, an amortiser as it goes, and a
-  balance left on the balloon date is repaid there. The leg says what is outstanding through
-  `quant_toolkit.finance.instruments.schedules.amortization`:
-  - `amortization = Bullet | StraightLine | LevelPay`, or `Custom` with a `NotionalSchedule` of
-    `(start_date, notional)` events ("from this period the outstanding is X": known
-    curtailments, a seasoned loan's history).
-  - Window: `amort_start` (interest-only before it, default effective), `amort_end` (the
-    balloon date, default maturity, may precede it), `amortization_term` (the solve horizon from
-    `amort_start`; longer than the window leaves a balloon), `principal_frequency` (the coupon
-    frequency or a slower multiple; principal dates must fall on coupon payment dates).
-  - `LevelPay` solves the annuity payment on the principal grid for the schedule's own accrual
-    fractions and re-solves it only when the coupon rate changes (a fixed step-up), holding it
-    between changes. On a floating leg (an ARM) the payment depends on each reset's rate, so the
-    balance path is a function of the projected rates: not a compile-time column but a
-    reprice-time kernel stage (a per-leg recursion between the rate and cash stages, with the
-    paydown flow slots fixed at compile and their amounts filled per reprice). Rejected until
-    that stage exists rather than approximated with today's forwards, which would give right PVs
-    and wrong delta.
-  - A seasoned loan is today's outstanding as the face with `amort_start` today and the
-    remaining term; the payment is recomputed from what is actually owed.
-  - Not built: the rate-dependent notional stage (level pay on a floater, behavioural
-    prepayment as a function of rates): a `notional_rule` per leg evaluated at reprice from the
-    per-flow rates, numpy loop / Numba scan / `lax.scan`, pinned to the compile-time `LevelPay`
-    profile on a fixed leg by test.
+- **Amortization.** The [principal terms](leg_design.md#principal-and-settlement) determine
+  each period's opening balance and which balance changes settle in cash. Compilation stores
+  balances in `LegSpec.notional` and emits separate principal flows. Fixed level payments are
+  recalculated when the coupon changes. Floating level payments require a
+  [scenario-dependent balance calculation](rates-architecture-plan.md#73-balances-that-depend-on-the-scenario)
+  and are currently unsupported.
 - **Portfolio / book.** A real aggregation layer (positions, netting, book-level risk) sits
   on top of `PricingProgram` — designed in
   [portfolio_and_scenarios.md](portfolio_and_scenarios.md).
@@ -359,49 +314,41 @@ and discount keys. The caller's market stays unchanged.
 End to end: build instruments, calibrate a curve from a quote strip, bind it into a market,
 price against it, and pull metrics. (Outputs shown are from a `2026-06-01` run.)
 
-### 9.1 Instruments — soft and hard layer
+### 9.1 Constructing products
 
-The **soft layer** is the trader-facing builder: minimal input, conventions resolve the
-rest. The same three builders cover the swap and both money-market instruments.
+Product constructors accept trader terms and fill in the market conventions.
 
 ```python
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap, Deposit, Fra
+from quant_toolkit.finance.products import Deposit, FixedFloatSwap, Fra, OISSwap
 
 as_of = Date(2026, 6, 1)
 
-swap = Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y", as_of=as_of)
-depo = Deposit.spot_deposit(rate=0.0432, tenor="3M", as_of=as_of)      # spot-start cash deposit
-fra  = Fra.forward_starting(rate=0.0440, start="6M", end="12M", as_of=as_of)  # 6x12 FRA
+swap = OISSwap(notional=100e6, fixed_rate=0.041, tenor="5Y", as_of=as_of)
+term_swap = FixedFloatSwap(
+    notional=-50e6, fixed_rate=0.042, tenor="5Y", as_of=as_of,
+    currency="USD", rate_index="CME-TERM-SOFR", index_tenor="3M",
+)
+depo = Deposit(rate=0.0432, tenor="3M", as_of=as_of)      # spot-start cash deposit
+fra  = Fra(rate=0.0440, start="6M", end="12M", as_of=as_of)  # 6x12 FRA
 
-# sign rides on the notional — positive = receive fixed, negative = pay fixed
-# swap legs -> rate kinds ['Fixed', 'Compounded']  (fixed vs compounded SOFR);  funding_id 'STDCSA'
 ```
 
-The **hard layer** is the resolved contract underneath: pure, fully-specified data with no
-curve attached. A `Swap` is *iterable over its legs*, and each leg is a validated `Leg` you
-can inspect:
+Positive swap notional receives fixed and negative pays fixed. Both legs store
+unsigned balances. A full projection key such as `USD.CME-TERM-SOFR.3M` also works.
+The index tenor selects the published rate. Reset frequency controls how often it
+is observed. For term swaps the current pricer requires these intervals to agree.
+The payment frequency can differ.
 
 ```python
-recv, pay = list(swap)                 # Swap iterates (receive_leg, pay_leg)
-recv.coupon.rate_kind.name             # 'Fixed'
-recv.payment_frequency.name            # 'Annually'
-pay.coupon.rate_kind.name              # 'Compounded'
-pay.rate_index                         # CurveKey('USD.SOFR.1D')
-
-# negative notional flips orientation: receive leg becomes the floating leg
-recv_of_pay_fixed = list(Swap.fixed_float_swap(notional=-50e6, rate_index="USD.SOFR.1D", fixed_rate=0.041,
-                              tenor="5Y", as_of=as_of))[0]
-recv_of_pay_fixed.coupon.rate_kind.name  # 'Compounded'
+assert swap.receive_leg is swap.fixed_leg
+assert term_swap.pay_leg is term_swap.fixed_leg
+recv, pay = swap
 ```
 
-Every overridable field is an explicit keyword on `fixed_float_swap` (`None` = take the
-convention), routed to the leg it belongs to: `fixed_frequency` / `float_frequency` /
-`fixed_day_count` / `float_day_count`, plus the float-shaping fields (`spread`, `cap`,
-`floor`, `index_floor`, `rate_lookback`, `rate_lockout`). For a leg structure the
-conventions can't express, build the `Leg`s directly and construct `Swap(...)`: the
-fully-general escape hatch. `funding_id` (default `STDCSA`) selects the discount curve
-independently of the `rate_index` projection curve.
+Use `fixed_frequency` and `float_frequency` to override the payment conventions.
+`funding_id` defaults to `STDCSA`. For custom terms supply the two legs directly
+with `FixedFloatSwap(fixed_leg=fixed, floating_leg=floating, receive_fixed=False)`.
 
 A coupon is one rule for the whole leg or a dated schedule of rules. Editing replaces the whole
 rule, so nothing can be left behind for the pricer to read:
@@ -416,7 +363,7 @@ switch = recv.replace(
     )),
     observation=pay.observation,       # compounding needs the daily reset grid
 )
-Swap(receive_leg=switch, pay_leg=pay, currency="USD", index_name="USD.SOFR.1D")   # fixed 3% then SOFR+10bp
+switch.validate()                     # fixed 3% then SOFR+10bp
 switch.is_mixed                        # True: fixed and index-linked periods
 recv.replace(coupon=FixedCoupon(1.0))  # a unit annuity replaces the rule outright
 ```
@@ -424,15 +371,16 @@ recv.replace(coupon=FixedCoupon(1.0))  # a unit annuity replaces the rule outrig
 A dated event must start a generated accrual period. The 2029-06-03 anchor is a Sunday and rolls
 with the accrual boundary to Monday; an anchor inside a period is rejected at compilation.
 
-Deposits and FRAs are the same kind of thing — legs, not a second instrument family:
-`Deposit.spot_deposit(...)` is one fixed leg with `PrincipalExchange.Both`, `Fra.forward_starting(...)`
-a one-period fixed vs single-fixing float pair, and both are `Priceable`
-(`depo(market).pv` is zero exactly at the curve's simple rate).
+A deposit has one fixed leg with initial and final principal exchanges. An FRA
+pairs a single fixed coupon with a single floating coupon.
 
 ### 9.2 Calibrating a curve
 
 A `CurveCalibrator` takes single-quote helpers, a solver, and a target definition, and
-solves for the curve that reprices every quote.
+solves for the curve that reprices every quote. Helpers construct the same products
+as the trading API. They keep the target quote, pillar date and residual calculation
+in calibration. For example, a par swap helper prices a unit fixed coupon and
+compares the implied par rate with the quote.
 
 ```python
 from quant_toolkit.finance.markets.context import MarketContext
@@ -530,8 +478,8 @@ cf.flow_pv[:3]                  # [3,977,564.21, 3,853,881.73, 3,667,857.12]
 
 ```python
 book = [
-    Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y",  as_of=as_of),
-    Swap.fixed_float_swap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=as_of),
+    FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y",  as_of=as_of),
+    FixedFloatSwap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=as_of),
 ]
 program = SwapPricer().compile(book)
 program.price(market).instrument_pv      # [224,696.22, 305,787.36]  (first matches the swap above)

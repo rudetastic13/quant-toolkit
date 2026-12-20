@@ -5,7 +5,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CompositeCurve, YieldCurve, ZeroCurve, bp
 from quant_toolkit.finance.pricing.engines.layout import ParamLayout
@@ -100,10 +100,10 @@ class TestLayoutThroughTheEngines(UnitTest):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.n = self.market[SOFR].zero_curve.n_params
-        self.ff_swap = Swap.fixed_float_swap(
+        self.ff_swap = FixedFloatSwap(
             notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
         )
-        self.sofr_swap = Swap.fixed_float_swap(
+        self.sofr_swap = FixedFloatSwap(
             notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
         )
 
@@ -137,7 +137,7 @@ class TestLayoutThroughTheEngines(UnitTest):
         self.assertAlmostEqual(risk.zero_ladder(FEDFUND)[1, 0], 0.0)
 
     def test_three_deep_chain_through_the_engine(self):
-        swap_6m = Swap.fixed_float_swap(
+        swap_6m = FixedFloatSwap(
             notional=50e6, rate_index="USD.CME-TERM-SOFR.6M", fixed_rate=0.04, tenor="3Y", as_of=self.as_of
         )
         program = SwapPricer().compile([swap_6m])

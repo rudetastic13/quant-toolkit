@@ -4,7 +4,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap, SofrFuture, Swaption
+from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
@@ -34,8 +34,8 @@ class TestRiskEngine(UnitTest):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.book = [
-            Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y", as_of=self.as_of),
-            Swap.fixed_float_swap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=self.as_of),
+            FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y", as_of=self.as_of),
+            FixedFloatSwap(notional=-25e6, rate_index="USD.SOFR.1D", fixed_rate=0.040, tenor="10Y", as_of=self.as_of),
         ]
 
     def test_swap_book_adjoint_matches_bump(self):
@@ -62,7 +62,7 @@ class TestRiskEngine(UnitTest):
                 np.testing.assert_allclose(adjoint.dv01(CURVE), bump.dv01(CURVE), rtol=5e-4)
 
     def test_swaption_adjoint_matches_bump(self):
-        option = Swaption.european(
+        option = Swaption(
             notional=1e6,
             strike=0.04,
             expiry="1Y",
@@ -99,7 +99,7 @@ class TestRiskEngineTemplate(UnitTest):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.program = SwapPricer().compile(
-            [Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y", as_of=self.as_of)]
+            [FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="5Y", as_of=self.as_of)]
         )
         helpers = [swap_helper(rate=0.0, tenor=t, as_of=self.as_of) for t in ("1Y", "3Y", "7Y", "12Y")]
         for h in helpers:

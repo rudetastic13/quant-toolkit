@@ -158,19 +158,19 @@ one fused Numba kernel for primal and adjoint. The adjoint is the hand-written r
 section 2 generalised to compounded legs, and it consumes exactly the `(offset, J)` rows above.
 
 ```python
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.pricing.pricers import SwapPricer
 from quant_toolkit.finance.pricing.risk import NumbaRisk
 from quant_toolkit.finance.pricing.risk.sensitivities import Sensitivities
 from quant_toolkit.finance.pricing.types import Backend
 
 sofr_only = MarketContext(as_of, {"USD.SOFR.1D": sofr_yc, "USD.STDCSA": sofr_yc})   # the swaps discount at SOFR
-template = Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.0, tenor="5Y", as_of=as_of)
+template = FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.0, tenor="5Y", as_of=as_of)
 par_engine = RateGenerator(sofr_only).par_swap_rate(template)
 par_engine
 # 0.041209832892398726                             (differs from §4: real dates, Act/360 floating leg, compounding)
 
-swap = Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=par_engine, tenor="5Y", as_of=as_of)
+swap = FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=par_engine, tenor="5Y", as_of=as_of)
 program = SwapPricer().compile([swap])
 program.reprice(sofr_only, backend=Backend.Numba).instrument_pv
 # [0.]
@@ -207,7 +207,7 @@ ladder is one number, the basis.
 
 ```python
 ff_market = MarketContext(as_of, {"USD.SOFR.1D": sofr_yc, "USD.STDCSA": sofr_yc, "USD.FEDFUND.1D": fedfund_yc})
-ff_swap = Swap.fixed_float_swap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=as_of)
+ff_swap = FixedFloatSwap(notional=100e6, rate_index="USD.FEDFUND.1D", fixed_rate=0.04, tenor="5Y", as_of=as_of)
 ff_risk = NumbaRisk(SwapPricer().compile([ff_swap]), ff_market)
 ff_risk.base.layout.blocks
 # ('USD.SOFR.1D', 'USD.FEDFUND.1D')

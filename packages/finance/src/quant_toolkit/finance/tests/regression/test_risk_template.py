@@ -17,7 +17,7 @@ import pytest
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.common.testing.expects_loader import ModuleLoader
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import SofrFuture, Swap
+from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
 from quant_toolkit.finance.pricing.calibration import (
@@ -65,9 +65,9 @@ class TestRiskTemplateRegression(UnitTest):
         self.bound = self.template.bind(self.market)
         swaps = SwapPricer().compile(
             [
-                Swap.fixed_float_swap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
-                Swap.fixed_float_swap(notional=-60e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="10Y", as_of=AS_OF),
-                Swap.fixed_float_swap(notional=30e6, rate_index="USD.SOFR.1D", fixed_rate=0.043, tenor="18M", as_of=AS_OF),
+                FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
+                FixedFloatSwap(notional=-60e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="10Y", as_of=AS_OF),
+                FixedFloatSwap(notional=30e6, rate_index="USD.SOFR.1D", fixed_rate=0.043, tenor="18M", as_of=AS_OF),
             ]
         )
         futures = FuturesPricer().compile(

@@ -57,7 +57,8 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402  (must follow the x64 config flip)
 
 from quant_toolkit.finance.dates import Date  # noqa: E402
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name  # noqa: E402
+from quant_toolkit.finance.instruments.resolver import curve_name  # noqa: E402
+from quant_toolkit.finance.products import FixedFloatSwap  # noqa: E402
 from quant_toolkit.finance.markets.context import MarketContext  # noqa: E402
 from quant_toolkit.finance.markets.curves import (  # noqa: E402
     CurveInterpolator,
@@ -224,7 +225,7 @@ def main() -> None:
     as_of = Date(2026, 6, 1)
     market, curve, cn = build_market(as_of)
 
-    swap = Swap.fixed_float_swap(
+    swap = FixedFloatSwap(
         notional=100e6,
         rate_index="USD.SOFR.1D",
         fixed_rate=0.041,
@@ -298,14 +299,14 @@ def main() -> None:
 
     # ----- A BOOK: per-instrument KRD matrix via one Jacobian ------------
     book = [
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=100e6,
             rate_index="USD.SOFR.1D",
             fixed_rate=0.041,
             tenor="5Y",
             as_of=as_of,
         ),
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=-25e6,
             rate_index="USD.SOFR.1D",
             fixed_rate=0.040,

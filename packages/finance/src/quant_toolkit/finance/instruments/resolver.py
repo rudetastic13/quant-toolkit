@@ -1,19 +1,8 @@
-"""Convention resolution — the small amount of glue that lets a trader fill ~3 fields.
-
-This is the deliberate inverse of the "25 stringly-typed constructor args" approach: the
-instrument carries a currency + index, and the conventions (frequencies, day counts, BDC,
-roll, calendar, spot lag) are looked up from the shared ``ConventionRegistry``.  No curve
-lives here — resolution produces a *contract*, never anything tied to market data.
-
-Curve names follow the one grammar in :mod:`quant_toolkit.finance.conventions.keys`: a floating leg
-projects off ``CCY.INDEX.TENOR`` (:func:`curve_name`), cashflows discount off ``CCY.NAME``
-(:func:`funding_curve_name`).  There is no alias from a funding id to an index: a market that
-discounts at SOFR registers the SOFR curve under ``USD.STDCSA`` itself.
-"""
+"""Resolve trader terms into dates and curve keys."""
 
 from __future__ import annotations
 
-from quant_toolkit.finance.conventions import CurveKey
+from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, RateIndex, default_registry
 from quant_toolkit.finance.dates import BDC, Date, Term, add_business_days, add_term
 from quant_toolkit.finance.dates.term import TermType
 
@@ -21,7 +10,26 @@ STDCSA = "STDCSA"
 """The default funding id: the market-standard (cleared / standard CSA) discount curve."""
 
 
-def curve_name(currency: str, index_name: str) -> str:
+def resolve_index(
+    rate_index: str | CurveKey,
+    currency: str | None = None,
+    index_tenor: str | Term | None = None,
+    registry: ConventionRegistry = default_registry,
+) -> tuple[CurveKey, RateIndex]:
+    """Resolve a full projection key or a family with an optional published tenor."""
+    if isinstance(rate_index, str) and "." not in rate_index:
+        family = registry.family(CurveKey(currency if currency is not None else "USD", rate_index))
+        index = family.index(index_tenor)
+        return CurveKey.projection(family.currency, family.name, index.tenor), index
+    key = CurveKey.parse(rate_index)
+    if currency is not None and currency.strip().upper() != key.currency:
+        raise ValueError(f"{key} does not match currency {currency}")
+    if index_tenor is not None and key != CurveKey.projection(key.currency, key.name, index_tenor):
+        raise ValueError(f"{key} does not match index_tenor {index_tenor}")
+    return key, registry.index(key)
+
+
+def curve_name(currency: str, index_name: str | CurveKey) -> str:
     """The projection curve key an instrument in ``currency`` names, normalised: ``'USD.SOFR.1D'``.
 
     ``index_name`` is the full key (``CCY.INDEX.TENOR``); it must be a projection key in the

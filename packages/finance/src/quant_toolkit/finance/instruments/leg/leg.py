@@ -1,5 +1,6 @@
 """Unsigned leg terms and cross-component validation before schedule generation."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Self
 
@@ -314,15 +315,22 @@ class Leg(CommonObject):
         """Opening amount in the leg's payment currency."""
         return self.principal.notional
 
+    def _scheduled_coupons(self) -> Iterator[Coupon]:
+        """Inspect available rules while validation reports malformed events separately."""
+        if isinstance(self.coupon, CouponSchedule) and isinstance(self.coupon.events, (tuple, list)):
+            for event in self.coupon.events:
+                if isinstance(event, CouponEvent):
+                    yield event.coupon
+
     @property
     def rate_index(self) -> CurveKey | None:
         """First projection key, or None on a wholly fixed leg."""
         if isinstance(self.coupon, FloatingCoupon):
             return self.coupon.rate_index
         if isinstance(self.coupon, CouponSchedule):
-            for event in self.coupon.events:
-                if isinstance(event.coupon, FloatingCoupon):
-                    return event.coupon.rate_index
+            for rule in self._scheduled_coupons():
+                if isinstance(rule, FloatingCoupon):
+                    return rule.rate_index
         return None
 
     @property
@@ -334,14 +342,14 @@ class Leg(CommonObject):
     def has_floating(self) -> bool:
         """Whether any period needs projection, including a fixed-to-floating switch."""
         if isinstance(self.coupon, CouponSchedule):
-            return any(isinstance(event.coupon, FloatingCoupon) for event in self.coupon.events)
+            return any(isinstance(rule, FloatingCoupon) for rule in self._scheduled_coupons())
         return isinstance(self.coupon, FloatingCoupon)
 
     @property
     def is_floating(self) -> bool:
         """Whether every period has an index-linked coupon."""
         if isinstance(self.coupon, CouponSchedule):
-            return all(isinstance(event.coupon, FloatingCoupon) for event in self.coupon.events)
+            return all(isinstance(rule, FloatingCoupon) for rule in self._scheduled_coupons())
         return isinstance(self.coupon, FloatingCoupon)
 
     @property
@@ -353,11 +361,13 @@ class Leg(CommonObject):
         """Return the common fixed rate across the leg, including repeated equal events."""
         if isinstance(self.coupon, FixedCoupon):
             return self.coupon.rate
-        if isinstance(self.coupon, CouponSchedule) and self.is_fixed:
-            events = self.coupon.events
-            rate = events[0].coupon.rate
-            if all(event.coupon.rate == rate for event in events):
-                return rate
+        if isinstance(self.coupon, CouponSchedule):
+            rules = self._scheduled_coupons()
+            first = next(rules, None)
+            if isinstance(first, FixedCoupon) and all(
+                isinstance(rule, FixedCoupon) and rule.rate == first.rate for rule in rules
+            ):
+                return first.rate
         return None
 
     @property

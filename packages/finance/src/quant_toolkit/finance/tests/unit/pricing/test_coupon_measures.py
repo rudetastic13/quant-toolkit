@@ -7,7 +7,7 @@ from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
 from quant_toolkit.finance.instruments.leg import FixedCoupon
-from quant_toolkit.finance.instruments.resolution import Deposit, SofrFuture, Swap, Swaption
+from quant_toolkit.finance.products import Deposit, FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
@@ -36,15 +36,13 @@ class TestCouponMeasures(UnitTest):
         self.market = _market(self.as_of)
 
     def _swap(self, notional=10e6, rate=0.04):
-        return Swap.fixed_float_swap(
+        return FixedFloatSwap(
             notional=notional, rate_index="USD.SOFR.1D", fixed_rate=rate, tenor="5Y", as_of=self.as_of
         )
 
     def _with_fixed_leg(self, swap, edit):
         """The swap with ``edit(leg)`` applied to its fixed leg."""
-        if swap.receive_leg.is_fixed:
-            return dataclasses.replace(swap, receive_leg=edit(swap.receive_leg))
-        return dataclasses.replace(swap, pay_leg=edit(swap.pay_leg))
+        return swap.replace(fixed_leg=edit(swap.fixed_leg))
 
     def test_pv01_is_the_pv_change_for_one_bp_of_coupon(self):
         for notional in (10e6, -10e6):
@@ -74,16 +72,16 @@ class TestCouponMeasures(UnitTest):
         self.assertAlmostEqual(at_par(self.market).pv, 0.0, delta=1e-6)
 
     def test_deposit_reports_its_coupon_not_its_principal(self):
-        deposit = Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
+        deposit = Deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
         result = deposit(self.market, REQUESTS)
         self.assertLess(result.get("annuity")[0], 0.3 * 1e6)   # ~ notional * 0.25 * df, not notional * df
 
     def test_floating_only_instrument_has_zero_pv01_and_no_par_coupon(self):
         swap = self._swap()
-        floating = swap.receive_leg if swap.receive_leg.is_floating else swap.pay_leg
+        floating = swap.floating_leg
 
         class FloatOnly:
-            currency, index_name, funding_id = swap.currency, swap.index_name, swap.funding_id
+            currency, funding_id = swap.currency, swap.funding_id
             legs = ((floating, 1.0),)
 
         result = LegPricer().compile([FloatOnly()]).price(self.market, REQUESTS)
@@ -108,7 +106,7 @@ class TestDv01(UnitTest):
     def setUp(self):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
-        self.swap = Swap.fixed_float_swap(
+        self.swap = FixedFloatSwap(
             notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
         )
 
@@ -137,13 +135,13 @@ class TestDv01(UnitTest):
             self.swap(self.market, ["dv01"], crv=CURVE)
 
     def test_fixed_only_instrument_reports_against_its_discount_curve(self):
-        deposit = Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
+        deposit = Deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
         np.testing.assert_allclose(
             deposit(self.market, ["dv01"]).get("dv01"), self._bumped(deposit, "pv"), rtol=1e-6
         )
 
     def test_swaption_and_future_answer_dv01(self):
-        option = Swaption.european(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
+        option = Swaption(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
         np.testing.assert_allclose(option(self.market, ["dv01"]).get("dv01"), self._bumped(option, "pv"), rtol=1e-5)
         future = SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of, entry_price=96.0)
         np.testing.assert_allclose(future(self.market, ["dv01"]).get("dv01"), self._bumped(future, "pnl"), rtol=1e-5)
@@ -184,10 +182,10 @@ class TestParallelGamma(UnitTest):
     def setUp(self):
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
-        self.swap = Swap.fixed_float_swap(
+        self.swap = FixedFloatSwap(
             notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
         )
-        self.option = Swaption.european(notional=10e6, strike=0.046, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
+        self.option = Swaption(notional=10e6, strike=0.046, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
 
     def test_gamma_1bp_is_the_change_in_dv01_per_bp(self):
         for instrument in (self.swap, self.option):

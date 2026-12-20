@@ -37,6 +37,7 @@ import sofr_curve_calibration as S
 from quant_toolkit.finance.pricing.calibration import fra_helper
 from quant_toolkit.finance.pricing.engines.jax.calibration import calibration_jacobian
 from quant_toolkit.finance.pricing.pricers import SwapPricer
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.pricing.risk import Sensitivities
 from quant_toolkit.finance.pricing.risk.autodiff import AutodiffRisk
 
@@ -57,7 +58,7 @@ def build_book(market) -> tuple[list, list[str]]:
     for tenor in BOOK_TENORS:
         par = S.swap_helper(rate=0.0, tenor=tenor, as_of=AS_OF).implied(market)
         swaps.append(
-            S.Swap.fixed_float_swap(
+            FixedFloatSwap(
                 notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=par, as_of=AS_OF, tenor=tenor,
             )
         )

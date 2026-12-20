@@ -32,7 +32,6 @@ from scipy.linalg import lu_factor, lu_solve
 
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.pricing.calibration.instruments import (
     DepositHelper,
     FraHelper,
@@ -447,17 +446,13 @@ class RiskTemplate:
         for k, h in enumerate(self.instruments):
             implied = float(h.implied(market))
             if isinstance(h, SwapHelper):
-                fixed = [i for i, leg in enumerate(h.swap) if leg.is_fixed]
-                swap_legs = list(h.swap)
-                for i in fixed:
-                    swap_legs[i] = swap_legs[i].replace(coupon=FixedCoupon(implied))
-                legs.append(dataclasses.replace(h.swap, receive_leg=swap_legs[0], pay_leg=swap_legs[1]))
+                legs.append(h.swap.with_fixed_coupon(implied))
                 leg_rows.append(k)
             elif isinstance(h, DepositHelper):
                 legs.append(dataclasses.replace(h.deposit, rate=implied, notional=1.0))
                 leg_rows.append(k)
             elif isinstance(h, FraHelper):
-                legs.append(dataclasses.replace(h.fra, coupon_rate=implied, notional=1.0))
+                legs.append(dataclasses.replace(h.fra, rate=implied, notional=1.0))
                 leg_rows.append(k)
             elif isinstance(h, FuturesHelper):
                 futures.append(dataclasses.replace(h.future, contracts=1.0))

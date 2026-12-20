@@ -1,11 +1,4 @@
-"""Interest-rate options: European swaptions on a fixed-float underlying.
-
-The option model is not a contract term: it follows the quoting units of the vol cube the
-swaption resolves (``vol_name``, or the cube named after the underlying's index), so a Normal
-cube prices Bachelier and a Lognormal cube prices Black.
-"""
-
-from __future__ import annotations
+"""European swaptions on fixed-float swaps."""
 
 from dataclasses import dataclass
 
@@ -13,103 +6,114 @@ from quant_toolkit.common.object import CommonObject, ValidationResult, serializ
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, Term
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
+from quant_toolkit.finance.instruments.enums import PrincipalExchange
+from quant_toolkit.finance.instruments.leg._validation import finite_amount
 from quant_toolkit.finance.instruments.priceable import Priceable
-from quant_toolkit.finance.instruments.resolution.resolver import STDCSA
+from quant_toolkit.finance.instruments.resolver import STDCSA
 
 from .vir import FixedFloatSwap
 
 
 @serializable("Swaption")
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, init=False)
 class Swaption(CommonObject, Priceable):
-    """European option to enter the underlying swap on the expiry date.
+    """European right to enter a swap. Positive position buys the option.
 
-    Parameters
-    ----------
-    underlying : FixedFloatSwap
-        Its fixed leg must pay a single rate (equal dated events qualify): that rate is the
-        strike. Paying fixed makes a payer swaption, receiving fixed a receiver.
-    expiry : Date
-    position : float
-        Number of options held: positive is bought, negative is sold.
-    vol_name : str, optional
-        The vol cube to resolve; ``None`` is the cube named after the underlying's index.
+    Supply an unsigned notional, decimal strike and swap tenor for a swap
+    starting spot from expiry. Alternatively supply the underlying directly.
+    Its fixed leg determines both the strike and payer direction.
     """
 
     underlying: FixedFloatSwap
     expiry: Date
-    position: float = 1.0
-    vol_name: str | None = None
+    position: float
+    vol_name: str | None
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        expiry: Date | str,
+        notional: float | None = None,
+        strike: float | None = None,
+        swap_tenor: str | None = None,
+        as_of: Date | None = None,
+        payer: bool | None = None,
+        position: float = 1.0,
+        rate_index: str | CurveKey | None = None,
+        currency: str | None = None,
+        index_tenor: str | Term | None = None,
+        funding_id: str | None = None,
+        vol_name: str | None = None,
+        fixing_calendar: str | None = None,
+        underlying: FixedFloatSwap | None = None,
+    ) -> None:
+        if isinstance(expiry, str):
+            if as_of is None:
+                raise TypeError("a relative expiry requires as_of")
+            expiry = as_of + Term.from_str(expiry)
+        if underlying is None:
+            if notional is None or strike is None or swap_tenor is None:
+                raise TypeError("supply notional, strike and swap_tenor or an underlying swap")
+            if not finite_amount(notional) or notional <= 0:
+                raise ValueError("swaption notional must be positive")
+            if payer is not None and not isinstance(payer, bool):
+                raise TypeError("payer must be a bool")
+            underlying = FixedFloatSwap(
+                notional=notional if payer is False else -notional,
+                fixed_rate=strike,
+                tenor=swap_tenor,
+                as_of=expiry,
+                rate_index=rate_index,
+                currency=currency,
+                index_tenor=index_tenor,
+                fixing_calendar=fixing_calendar,
+                funding_id=STDCSA if funding_id is None else funding_id,
+            )
+        else:
+            quoted = (notional, strike, swap_tenor, payer, rate_index, currency, index_tenor)
+            overrides = (funding_id, fixing_calendar)
+            if any(term is not None for term in (*quoted, *overrides)):
+                raise TypeError("supply either an underlying swap or its terms")
+        object.__setattr__(self, "underlying", underlying)
+        object.__setattr__(self, "expiry", expiry)
+        object.__setattr__(self, "position", position)
+        object.__setattr__(self, "vol_name", vol_name)
         self.validate()
 
     def _validation_components(self) -> dict[str, object]:
         return {"underlying": self.underlying}
 
     def _validate_impl(self, result: ValidationResult) -> None:
-        if not isinstance(self.underlying, FixedFloatSwap):
+        if not isinstance(self.expiry, Date):
+            result.add_failure("expiry must be a Date", path="expiry")
+        if not finite_amount(self.position):
+            result.add_failure("position must be finite", path="position")
+        swap = self.underlying
+        if not isinstance(swap, FixedFloatSwap):
+            result.add_failure("expected a FixedFloatSwap", path="underlying", category=Category.InvalidPairing)
+            return
+        if swap.fixed_leg.notional == 0:
+            result.add_failure("the fixed leg needs a nonzero annuity", path="underlying.fixed_leg.principal.notional")
+        if not swap.fixed_leg.is_constant_coupon:
             result.add_failure(
-                "the underlying must be a FixedFloatSwap", path="underlying", category=Category.InvalidPairing
-            )
-        elif not self.underlying.fixed_leg.is_constant_coupon:
-            result.add_failure(
-                "a vanilla swaption needs a single fixed rate as its strike",
+                "a vanilla swaption requires a single strike",
                 path="underlying.fixed_leg.coupon",
                 category=Category.InvalidPairing,
             )
-        if not isinstance(self.expiry, Date):
-            result.add_failure("expiry must be a Date", path="expiry")
+        # The unit-coupon pricer uses the entire fixed leg PV as the annuity.
+        for side in ("fixed_leg", "floating_leg"):
+            leg = getattr(swap, side)
+            if leg.principal.exchange is not PrincipalExchange.Unused:
+                result.add_failure("principal exchanges are unsupported", path=f"underlying.{side}.principal.exchange")
+            if isinstance(self.expiry, Date) and self.expiry > leg.effective:
+                result.add_failure("expiry must precede or equal the swap start", path=f"underlying.{side}.effective")
 
     @property
     def payer(self) -> bool:
-        """True for the right to pay fixed."""
+        """Whether exercise pays fixed."""
         return self.underlying.payer
 
     @property
     def strike(self) -> float:
+        """Annual fixed rate as a decimal."""
         return self.underlying.fixed_rate
-
-    @classmethod
-    def european(
-        cls,
-        *,
-        notional: float,
-        strike: float,
-        expiry: str,
-        swap_tenor: str,
-        as_of: Date,
-        payer: bool = True,
-        position: float = 1.0,
-        rate_index: str | CurveKey = "USD.SOFR.1D",
-        funding_id: str = STDCSA,
-        vol_name: str | None = None,
-        fixing_calendar: str | None = None,
-    ) -> Swaption:
-        """Option on a spot-starting swap at expiry, from trader terms.
-
-        Parameters
-        ----------
-        notional : float
-            Unsigned underlying notional.
-        strike : float
-            Fixed rate of the underlying, annual decimal.
-        expiry, swap_tenor : str
-            Option expiry from ``as_of`` and underlying tenor from expiry, e.g. ``"1Y"``, ``"5Y"``.
-        payer : bool
-            True for the right to pay fixed.
-        rate_index : str or CurveKey
-            Full projection key of the underlying's floating leg.
-        """
-        expiry_date = as_of + Term.from_str(expiry)
-        build = FixedFloatSwap.pay if payer else FixedFloatSwap.receive
-        underlying = build(
-            fixed_rate=float(strike),
-            notional=abs(float(notional)),
-            rate_index=rate_index,
-            tenor=swap_tenor,
-            as_of=expiry_date,
-            funding_id=funding_id,
-            fixing_calendar=fixing_calendar,
-        )
-        return cls(underlying=underlying, expiry=expiry_date, position=float(position), vol_name=vol_name)

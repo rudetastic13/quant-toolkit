@@ -6,11 +6,10 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Deposit, Fra
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
-from quant_toolkit.finance.products import OISSwap, SofrFuture, Swaption
+from quant_toolkit.finance.products import Deposit, Fra, OISSwap, SofrFuture, Swaption
 
 AS_OF = Date(2026, 6, 1)
 
@@ -28,13 +27,13 @@ class TestInstrumentSerialization(UnitTest):
 
     def setUp(self):
         self.market = _market()
-        self.swap = OISSwap.receive(notional=1e6, fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
+        self.swap = OISSwap(notional=1e6, fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
         self.instruments = {
             "swap": self.swap,
-            "deposit": Deposit.spot_deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
-            "fra": Fra.forward_starting(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
-            "future": SofrFuture.from_ticker("SFRU26", as_of=AS_OF),
-            "swaption": Swaption.european(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF),
+            "deposit": Deposit(notional=1e6, rate=0.05, tenor="3M", as_of=AS_OF),
+            "fra": Fra(notional=1e6, rate=0.045, start="3M", end="6M", as_of=AS_OF),
+            "future": SofrFuture("SFRU26", as_of=AS_OF),
+            "swaption": Swaption(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=AS_OF),
         }
 
     def test_every_product_round_trips_as_an_equal_object(self):

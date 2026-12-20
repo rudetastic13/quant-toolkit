@@ -3,7 +3,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.fixings import HistoricalFixings
@@ -35,7 +35,7 @@ class TestFixingsOverlay(UnitTest):
         self.market = _market(self.as_of, _fixings(self.as_of, 0.04))
 
     def _swap(self, start: Date):
-        return Swap.fixed_float_swap(
+        return FixedFloatSwap(
             notional=10e6, rate_index=CURVE, fixed_rate=0.04, effective=start, tenor="5Y", as_of=self.as_of
         )
 

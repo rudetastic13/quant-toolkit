@@ -12,7 +12,7 @@ import numpy as np
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import CouponType, MarginTreatment
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.engines.registry import program_registry
@@ -40,16 +40,13 @@ def _market():
 
 
 def _swap(shape, coupon_type, margin):
-    swap = Swap.fixed_float_swap(
+    swap = FixedFloatSwap(
         notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="3Y", as_of=AS_OF, **shape
     )
 
-    def with_margin(leg):
-        coupon = dataclasses.replace(leg.coupon, rate_kind=coupon_type.rate_kind, margin_treatment=margin)
-        return leg.replace(coupon=coupon)
-
-    legs = [with_margin(leg) if leg.is_floating else leg for leg in swap]
-    return dataclasses.replace(swap, receive_leg=legs[0], pay_leg=legs[1])
+    leg = swap.floating_leg
+    coupon = dataclasses.replace(leg.coupon, rate_kind=coupon_type.rate_kind, margin_treatment=margin)
+    return swap.replace(floating_leg=leg.replace(coupon=coupon))
 
 
 class TestEngineParity(UnitTest):

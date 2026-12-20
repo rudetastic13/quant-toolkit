@@ -60,7 +60,7 @@ FIXING_1Y = 0.0435  # the 2025-06-03 print example 3 reads in advance
 class Legs:
     def __init__(self, legs):
         self.legs = legs
-        self.currency, self.index_name, self.funding_id = "USD", "USD.SOFR.1D", "STDCSA"
+        self.currency, self.funding_id = "USD", "STDCSA"
 
 
 def market() -> MarketContext:

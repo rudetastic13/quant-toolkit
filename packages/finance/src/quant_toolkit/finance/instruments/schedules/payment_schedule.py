@@ -215,6 +215,7 @@ def build_payment_schedule(
     reset_cal = observation_calendar or calendar
     reset_faster = (
         reset_frequency is not None
+        and reset_frequency is not Frequency.Once
         and reset_frequency != frequency
         and (frequency == Frequency.Once or reset_frequency < frequency)
     )

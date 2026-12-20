@@ -1,0 +1,12 @@
+{
+  "__type__": "Deposit",
+  "__version__": 2,
+  "rate": 0.05,
+  "notional": 1000000.0,
+  "rate_index": "USD.SOFR.1D",
+  "currency": "USD",
+  "funding_id": "STDCSA",
+  "effective": "2026-06-03",
+  "maturity": "2026-09-03",
+  "day_count_method": "Actual360"
+}

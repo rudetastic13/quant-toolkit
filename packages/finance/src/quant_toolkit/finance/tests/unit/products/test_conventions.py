@@ -1,17 +1,19 @@
-"""Resolution-builder tests: curve keys, the proj/disc split, builders and overrides."""
+"""Curve labels and convention overrides on rates products."""
+
 import pytest
 
+from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.dates.enums import DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.leg import FixedCoupon
-from quant_toolkit.finance.instruments.resolution import Deposit, Fra, Swap, curve_name, funding_curve_name
+from quant_toolkit.finance.instruments.resolver import curve_name, funding_curve_name
+from quant_toolkit.finance.products import Deposit, FixedFloatSwap, Fra
 
 
 @pytest.mark.calibration
-class TestResolutionBuilders(UnitTest):
-
+class TestProductConventions(UnitTest):
     def setUp(self):
         self.as_of = Date(2026, 6, 1)
 
@@ -36,18 +38,21 @@ class TestResolutionBuilders(UnitTest):
             curve_name("USD", "SOFR")  # not a key
 
     def test_swap_carries_funding_id_and_iterates_legs(self):
-        s = Swap.fixed_float_swap(
-            notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
-        )
+        s = FixedFloatSwap(notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of)
         self.assertEqual(s.funding_id, "STDCSA")
         self.assertEqual(list(s), [s.receive_leg, s.pay_leg])
 
     def test_swap_overrides_route_per_leg(self):
-        s = Swap.fixed_float_swap(
-            notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of,
+        s = FixedFloatSwap(
+            notional=100.0,
+            rate_index="USD.SOFR.1D",
+            fixed_rate=0.04,
+            tenor="5Y",
+            as_of=self.as_of,
             fixed_frequency=Frequency.SemiAnnually,
             fixed_day_count=DayCountMethod.Thirty360,
-            spread=0.001, cap=0.06,
+            spread=0.001,
+            cap=0.06,
         )
         fixed, floating = s.receive_leg, s.pay_leg
         # fixed-leg overrides land on the fixed leg only
@@ -60,47 +65,42 @@ class TestResolutionBuilders(UnitTest):
         self.assertEqual(fixed.coupon, FixedCoupon(0.04))
 
     def test_swap_float_day_count_aligns_with_index(self):
-        s = Swap.fixed_float_swap(
-            notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
-        )
+        s = FixedFloatSwap(notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of)
         floating = s.pay_leg
         self.assertEqual(floating.day_count_method, DayCountMethod.Actual360)
         self.assertEqual(floating.rate_index, CurveKey.parse("USD.SOFR.1D"))
 
     def test_term_index_swap_matches_tenor(self):
-        s = Swap.fixed_float_swap(
+        s = FixedFloatSwap(
             notional=100.0, rate_index="USD.CME-TERM-SOFR.3M", fixed_rate=0.04, tenor="2Y", as_of=self.as_of
         )
         floating = s.pay_leg
         self.assertEqual(floating.rate_index, CurveKey.parse("USD.CME-TERM-SOFR.3M"))
         self.assertEqual(floating.payment_frequency, Frequency.Quarterly)
         self.assertEqual(floating.observation.reset_frequency, Frequency.Quarterly)
-        self.assertEqual(s.index_name, "USD.CME-TERM-SOFR.3M")
+        self.assertEqual(s.rate_index, CurveKey.parse("USD.CME-TERM-SOFR.3M"))
         with self.assertRaises(KeyError):  # the family does not publish 2M
-            Swap.fixed_float_swap(notional=100.0, rate_index="USD.CME-TERM-SOFR.2M", fixed_rate=0.04, tenor="2Y", as_of=self.as_of)
-
-    def test_swap_currency_mismatch_raises(self):
-        s = Swap.fixed_float_swap(
-            notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
-        )
-        with self.assertRaises(ValueError):
-            Swap(
-                receive_leg=s.receive_leg, pay_leg=s.pay_leg,
-                currency="EUR", index_name="USD.SOFR.1D",
+            FixedFloatSwap(
+                notional=100.0, rate_index="USD.CME-TERM-SOFR.2M", fixed_rate=0.04, tenor="2Y", as_of=self.as_of
             )
 
+    def test_swap_currency_mismatch_raises(self):
+        s = FixedFloatSwap(notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of)
+        with self.assertRaisesRegex(ValidationException, "floating_leg.currency"):
+            FixedFloatSwap(fixed_leg=s.fixed_leg.replace(currency="EUR"), floating_leg=s.floating_leg)
+
     def test_deposit_builder(self):
-        d = Deposit.spot_deposit(rate=0.04, tenor="3M", as_of=self.as_of)
+        d = Deposit(rate=0.04, tenor="3M", as_of=self.as_of)
         self.assertGreater(d.maturity.to_numpy(), d.effective.to_numpy())
         self.assertEqual(d.funding_id, "STDCSA")
-        self.assertEqual(curve_name(d.currency, d.index_name), "USD.SOFR.1D")
+        self.assertEqual(curve_name(d.currency, d.rate_index), "USD.SOFR.1D")
         self.assertEqual(d.day_count_method, DayCountMethod.Actual360)  # from the index
 
     def test_fra_builder(self):
-        f = Fra.forward_starting(rate=0.04, start="3M", end="6M", as_of=self.as_of)
+        f = Fra(rate=0.04, start="3M", end="6M", as_of=self.as_of)
         self.assertGreater(f.maturity.to_numpy(), f.effective.to_numpy())
-        self.assertEqual(f.rate_index, "USD.SOFR.1D")
+        self.assertEqual(f.rate_index, CurveKey.parse("USD.SOFR.1D"))
 
     def test_fra_rejects_inverted_window(self):
         with self.assertRaises(ValueError):
-            Fra.forward_starting(rate=0.04, start="6M", end="3M", as_of=self.as_of)
+            Fra(rate=0.04, start="6M", end="3M", as_of=self.as_of)

@@ -157,7 +157,6 @@ class _LegBook:
 
     legs: tuple[tuple[Leg, float], ...]
     currency: str = "USD"
-    index_name: str = "USD.SOFR.1D"
     funding_id: str = "STDCSA"
 
 

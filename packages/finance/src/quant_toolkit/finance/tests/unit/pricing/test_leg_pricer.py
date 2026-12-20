@@ -5,7 +5,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution import Deposit, Fra, SofrFuture
+from quant_toolkit.finance.products import Deposit, Fra, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
@@ -39,7 +39,7 @@ def test_editing_cashflow_report_preserves_compiled_inputs_and_repricing(backend
         pytest.importorskip("numba")
 
     market = _market()
-    deposit = Deposit.spot_deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
+    deposit = Deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
     program = LegPricer().compile([deposit], backend=backend)
     columns = ("pay_dates", "notional", "period_frac", "sign", "is_principal")
     original = {name: getattr(program.inputs, name).copy() for name in columns}
@@ -71,7 +71,7 @@ class TestDeposit(UnitTest):
         return float(RateGenerator(self.market).simple_rate(CURVE, starts, ends, deposit.day_count_method)[0])
 
     def test_lowers_to_coupon_plus_principal_out_and_back(self):
-        deposit = Deposit.spot_deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
+        deposit = Deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
         ki = LegPricer().compile([deposit]).inputs
         self.assertEqual(ki.n_flows, 3)
         self.assertTrue(np.all(ki.rate_kind == RateKind.Fixed))
@@ -82,13 +82,13 @@ class TestDeposit(UnitTest):
         self.assertEqual(ki.pay_dates[2], deposit.maturity.to_numpy())
 
     def test_prices_to_zero_at_the_curve_simple_rate(self):
-        probe = Deposit.spot_deposit(rate=0.0, tenor="6M", as_of=AS_OF)
-        par = Deposit.spot_deposit(rate=self._par(probe), tenor="6M", as_of=AS_OF, notional=1e6)
+        probe = Deposit(rate=0.0, tenor="6M", as_of=AS_OF)
+        par = Deposit(rate=self._par(probe), tenor="6M", as_of=AS_OF, notional=1e6)
         self.assertAlmostEqual(par(self.market).pv, 0.0, places=6)
 
     def test_lending_above_market_has_positive_pv(self):
-        probe = Deposit.spot_deposit(rate=0.0, tenor="6M", as_of=AS_OF)
-        rich = Deposit.spot_deposit(rate=self._par(probe) + 0.01, tenor="6M", as_of=AS_OF, notional=1e6)
+        probe = Deposit(rate=0.0, tenor="6M", as_of=AS_OF)
+        rich = Deposit(rate=self._par(probe) + 0.01, tenor="6M", as_of=AS_OF, notional=1e6)
         self.assertGreater(rich(self.market).pv, 0.0)
 
 
@@ -102,7 +102,7 @@ class TestFra(UnitTest):
         return float(RateGenerator(self.market).simple_rate(CURVE, starts, ends, fra.day_count_method)[0])
 
     def test_lowers_to_fixed_against_single_fixing_float(self):
-        fra = Fra.forward_starting(rate=0.04, start="3M", end="6M", as_of=AS_OF)
+        fra = Fra(rate=0.04, start="3M", end="6M", as_of=AS_OF)
         ki = LegPricer().compile([fra]).inputs
         self.assertEqual(ki.n_flows, 2)
         np.testing.assert_array_equal(ki.rate_kind, [RateKind.Fixed, RateKind.Float])
@@ -111,15 +111,15 @@ class TestFra(UnitTest):
         self.assertEqual(ki.reset_ends[1], fra.maturity.to_numpy())
 
     def test_prices_to_zero_at_the_forward(self):
-        probe = Fra.forward_starting(rate=0.0, start="3M", end="6M", as_of=AS_OF)
-        par = Fra.forward_starting(rate=self._forward(probe), start="3M", end="6M", as_of=AS_OF, notional=1e6)
+        probe = Fra(rate=0.0, start="3M", end="6M", as_of=AS_OF)
+        par = Fra(rate=self._forward(probe), start="3M", end="6M", as_of=AS_OF, notional=1e6)
         self.assertAlmostEqual(par(self.market).pv, 0.0, places=6)
 
     def test_notional_sign_sets_direction(self):
-        probe = Fra.forward_starting(rate=0.0, start="3M", end="6M", as_of=AS_OF)
+        probe = Fra(rate=0.0, start="3M", end="6M", as_of=AS_OF)
         rate = self._forward(probe) + 0.01
-        receive = Fra.forward_starting(rate=rate, start="3M", end="6M", as_of=AS_OF, notional=1e6)
-        pay = Fra.forward_starting(rate=rate, start="3M", end="6M", as_of=AS_OF, notional=-1e6)
+        receive = Fra(rate=rate, start="3M", end="6M", as_of=AS_OF, notional=1e6)
+        pay = Fra(rate=rate, start="3M", end="6M", as_of=AS_OF, notional=-1e6)
         self.assertGreater(receive(self.market).pv, 0.0)
         self.assertAlmostEqual(receive(self.market).pv, -pay(self.market).pv, places=10)
 

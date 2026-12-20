@@ -1,0 +1,12 @@
+{
+  "__type__": "Fra",
+  "__version__": 2,
+  "rate": 0.045,
+  "notional": 1000000.0,
+  "rate_index": "USD.SOFR.1D",
+  "currency": "USD",
+  "funding_id": "STDCSA",
+  "effective": "2026-09-03",
+  "maturity": "2026-12-03",
+  "day_count_method": "Actual360"
+}

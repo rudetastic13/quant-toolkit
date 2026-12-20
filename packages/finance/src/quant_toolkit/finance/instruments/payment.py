@@ -5,7 +5,7 @@ from math import isfinite
 
 from quant_toolkit.common.object import Validatable, ValidationResult
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.instruments.resolution.resolver import STDCSA, funding_curve_name
+from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_name
 
 
 @dataclass(frozen=True, kw_only=True)

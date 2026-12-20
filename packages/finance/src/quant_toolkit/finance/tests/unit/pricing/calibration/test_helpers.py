@@ -9,7 +9,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, period_fractions
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.calibration.instruments import deposit_helper, fra_helper, swap_helper
@@ -59,7 +59,7 @@ class TestHelpers(UnitTest):
         h = swap_helper(rate=0.0, tenor="3Y", as_of=self.as_of)
         par = h.implied(self.mkt)
         # A swap struck at the implied par rate must price to ~0.
-        swap = Swap.fixed_float_swap(notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=par, tenor="3Y", as_of=self.as_of)
+        swap = FixedFloatSwap(notional=100.0, rate_index="USD.SOFR.1D", fixed_rate=par, tenor="3Y", as_of=self.as_of)
         pv = SwapPricer().price([swap], self.mkt).pv
         self.assertAlmostEqual(float(pv), 0.0, places=6)
 

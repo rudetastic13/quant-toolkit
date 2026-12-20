@@ -1,15 +1,5 @@
-"""Calibration instruments — pricers that each solve for a single quoted number.
+"""Calibration pairs products with quotes and evaluates residuals in rate units."""
 
-A calibration instrument carries one market quote plus a way to compute the model value of
-that *same* measure off a market.  The residual (``implied - quote``, in rate units) is what
-the solver drives to zero.  Crucially the measure lives on the instrument, not the
-calibrator: a deposit quotes a simple money-market rate, a swap quotes a par rate, and a
-future bond helper would quote a yield — each slots into the same calibrator unchanged.
-
-Deposits/FRAs are closed-form (one ``RateGenerator.simple_rate`` call); swaps go through the
-pricing kernel (compile once, reprice per solver iteration) and read the par rate off the
-leg PVs by *classifying legs*, never by positional index.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -18,13 +8,8 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from quant_toolkit.finance.instruments.resolution import (
-    Deposit,
-    Fra,
-    SofrFuture,
-    Swap,
-    curve_name,
-)
+from quant_toolkit.finance.products import Deposit, Fra, FixedFloatSwap, SofrFuture
+from quant_toolkit.finance.instruments.resolver import curve_name
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
 from quant_toolkit.finance.conventions import ConventionRegistry, default_registry
@@ -128,16 +113,9 @@ class FraHelper:
 
 @dataclass
 class SwapHelper:
-    """A par swap whose quote is the par fixed rate.
+    """A unit-coupon swap whose floating PV divided by its annuity gives the par rate."""
 
-    Compiles its swap once (``notional=1``, ``fixed_rate=1`` so the fixed leg PV *is* the
-    unit-rate annuity).  ``implied`` classifies the compiled legs as fixed vs floating by
-    iterating the instrument — generalising past two-leg vanillas — and returns
-    ``-(Σ floating leg PV) / (Σ fixed leg PV)``.  Both legs carry their pay/receive sign, so
-    this is the par rate regardless of receive- vs pay-fixed orientation.
-    """
-
-    swap: Swap
+    swap: FixedFloatSwap
     quote: Quote
     curve: str
     _program: PricingProgram = field(init=False, repr=False)
@@ -146,12 +124,7 @@ class SwapHelper:
 
     def __post_init__(self) -> None:
         self._program = compile_instruments([self.swap])
-        fixed: list[int] = []
-        floating: list[int] = []
-        for i, leg in enumerate(self.swap):
-            (floating if leg.has_floating else fixed).append(i)
-        self._fixed_idx = tuple(fixed)
-        self._float_idx = tuple(floating)
+        self._fixed_idx, self._float_idx = ((0,), (1,)) if self.swap.receive_fixed else ((1,), (0,))
 
     @property
     def pillar_date(self) -> np.datetime64:
@@ -235,52 +208,99 @@ class FuturesHelper:
         return self._program.risk(market, self.curve).rate_gradient[0]
 
 
-# -- trader-facing factories (minimal input; conventions do the work) -----------------------
+# Templates use NaN for missing quotes. Keep the placeholder off contractual coupons.
 
 
 def deposit_helper(
-    *, rate: float, tenor: str | None = None, as_of=None, effective=None, maturity=None,
-    rate_index: str = "USD.SOFR.1D", currency: str = "USD",
-    funding_id: str = "STDCSA", registry: ConventionRegistry = default_registry,
+    *,
+    rate: float,
+    tenor: str | None = None,
+    as_of=None,
+    effective=None,
+    maturity=None,
+    rate_index: str = "USD.SOFR.1D",
+    currency: str = "USD",
+    funding_id: str = "STDCSA",
+    registry: ConventionRegistry = default_registry,
 ) -> DepositHelper:
-    dep = Deposit.spot_deposit(
-        rate=rate, tenor=tenor, as_of=as_of, effective=effective, maturity=maturity, rate_index=rate_index,
-        currency=currency, funding_id=funding_id, registry=registry,
+    dep = Deposit(
+        rate=0.0 if np.isnan(rate) else rate,
+        tenor=tenor,
+        as_of=as_of,
+        effective=effective,
+        maturity=maturity,
+        rate_index=rate_index,
+        currency=currency,
+        funding_id=funding_id,
+        registry=registry,
     )
     return DepositHelper(
-        deposit=dep, quote=Quote(float(rate), QuoteKind.SimpleRate),
-        curve=curve_name(currency, rate_index),
+        deposit=dep,
+        quote=Quote(float(rate), QuoteKind.SimpleRate),
+        curve=str(dep.rate_index),
     )
 
 
 def fra_helper(
-    *, rate: float, start: str | None = None, end: str | None = None, as_of=None, effective=None, maturity=None,
-    rate_index: str = "USD.SOFR.1D", currency: str = "USD",
-    funding_id: str = "STDCSA", registry: ConventionRegistry = default_registry,
+    *,
+    rate: float,
+    start: str | None = None,
+    end: str | None = None,
+    as_of=None,
+    effective=None,
+    maturity=None,
+    rate_index: str = "USD.SOFR.1D",
+    currency: str = "USD",
+    funding_id: str = "STDCSA",
+    registry: ConventionRegistry = default_registry,
 ) -> FraHelper:
-    fra = Fra.forward_starting(
-        rate=rate, start=start, end=end, as_of=as_of, effective=effective, maturity=maturity, rate_index=rate_index,
-        currency=currency, funding_id=funding_id, registry=registry,
+    fra = Fra(
+        rate=0.0 if np.isnan(rate) else rate,
+        start=start,
+        end=end,
+        as_of=as_of,
+        effective=effective,
+        maturity=maturity,
+        rate_index=rate_index,
+        currency=currency,
+        funding_id=funding_id,
+        registry=registry,
     )
     return FraHelper(
-        fra=fra, quote=Quote(float(rate), QuoteKind.SimpleRate),
-        curve=curve_name(currency, rate_index),
+        fra=fra,
+        quote=Quote(float(rate), QuoteKind.SimpleRate),
+        curve=str(fra.rate_index),
     )
 
 
 def swap_helper(
-    *, rate: float, tenor: str = "10Y", as_of=None, effective=None, maturity=None,
-    rate_index: str = "USD.SOFR.1D", currency: str = "USD",
-    funding_id: str = "STDCSA", registry: ConventionRegistry = default_registry,
+    *,
+    rate: float,
+    tenor: str = "10Y",
+    as_of=None,
+    effective=None,
+    maturity=None,
+    rate_index: str = "USD.SOFR.1D",
+    currency: str = "USD",
+    funding_id: str = "STDCSA",
+    registry: ConventionRegistry = default_registry,
 ) -> SwapHelper:
-    swap = Swap.fixed_float_swap(
-        notional=1.0, rate_index=rate_index, fixed_rate=1.0, tenor=tenor, as_of=as_of,
-        effective=effective, maturity=maturity,
-        currency=currency, funding_id=funding_id, registry=registry,
+    swap = FixedFloatSwap(
+        notional=1.0,
+        rate_index=rate_index,
+        fixed_rate=1.0,
+        tenor=tenor,
+        as_of=as_of,
+        effective=effective,
+        maturity=maturity,
+        currency=currency,
+        funding_id=funding_id,
+        registry=registry,
     )
     return SwapHelper(
-        swap=swap, quote=Quote(float(rate), QuoteKind.ParRate),
-        curve=curve_name(currency, rate_index),
+        swap=swap,
+        quote=Quote(float(rate), QuoteKind.ParRate),
+        curve=str(swap.rate_index),
     )
 
 
@@ -316,14 +336,14 @@ def futures_helper(
         contract=contract,
         month=month,
         as_of=as_of,
-        currency=currency,
-        rate_index=rate_index,
         funding_id=funding_id,
     )
+    if curve_name(currency, rate_index) != str(future.rate_index):
+        raise ValueError("SOFR futures require USD.SOFR.1D")
     return FuturesHelper(
         future=future,
         quote=Quote((100.0 - float(price)) / 100.0, QuoteKind.FuturesRate),
-        curve=curve_name(currency, rate_index),
+        curve=str(future.rate_index),
         convexity=convexity,
     )
 

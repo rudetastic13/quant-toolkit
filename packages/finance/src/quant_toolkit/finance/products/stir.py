@@ -1,17 +1,12 @@
-"""Short-term interest-rate products: SOFR futures identified by their ticker.
-
-A futures contract is the ticker the desk trades with dealers: ``SFRU26`` is the three-month
-SOFR future for September 2026, ``SERH26`` the one-month future for March 2026. The root names a
-row of :data:`CONTRACTS`, which fixes everything the exchange defines: currency, index, how the
-daily fixings combine, the reference window and the point value. The product stores the ticker
-and the position terms; everything else is read from the contract.
-"""
+"""SOFR futures by dealer ticker or exchange code."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, InitVar, dataclass, field
 from typing import Callable
+
+import numpy as np
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.conventions import CurveKey
@@ -19,12 +14,58 @@ from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.enums import RateKind
 from quant_toolkit.finance.instruments.leg import FloatingCoupon, Leg, ObservationConvention, Principal
 from quant_toolkit.finance.instruments.priceable import Priceable
-from quant_toolkit.finance.instruments.resolution.futures import _first_business_day, imm_date, next_quarterly_imm
-from quant_toolkit.finance.instruments.resolution.resolver import STDCSA
+from quant_toolkit.finance.instruments.leg._validation import finite_amount
+from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_name
 
 MONTH_CODES = "FGHJKMNQUVXZ"
 QUARTERLY = frozenset({3, 6, 9, 12})
 _TICKER = re.compile(r"^([A-Z0-9]+?)([FGHJKMNQUVXZ])(\d{1,2})$")
+
+
+def imm_date(year: int, month: int) -> Date:
+    """Third Wednesday of a quarterly contract month."""
+    if month not in QUARTERLY:
+        raise ValueError("IMM month must be March, June, September, or December")
+    first = np.datetime64(f"{year:04d}-{month:02d}-01", "D")
+    # numpy weekday: 1970-01-01 was Thursday; Monday=0 after the +3 shift.
+    weekday = int((first.astype(np.int64) + 3) % 7)
+    first_wednesday = first + np.timedelta64((2 - weekday) % 7, "D")
+    return Date.from_numpy(first_wednesday + np.timedelta64(14, "D"))
+
+
+def next_quarterly_imm(date: Date) -> Date:
+    """Quarterly IMM immediately following ``date``."""
+    year = date.year
+    candidates = [(year, m) for m in (3, 6, 9, 12)] + [(year + 1, 3)]
+    for y, m in candidates:
+        candidate = imm_date(y, m)
+        if candidate > date:
+            return candidate
+    raise AssertionError("unreachable")
+
+
+def _contract_month(month: str | tuple[int, int]) -> tuple[int, int]:
+    if isinstance(month, tuple):
+        year, number = int(month[0]), int(month[1])
+    else:
+        label = month.strip().upper()
+        if "-" in label:
+            year_text, month_text = label.split("-", 1)
+            year, number = int(year_text), int(month_text)
+        else:
+            if len(label) < 2 or label[0] not in MONTH_CODES:
+                raise ValueError("contract month must look like 'Z26', '2026-12', or (2026, 12)")
+            number = MONTH_CODES.index(label[0]) + 1
+            yy = int(label[1:])
+            year = 2000 + yy if yy < 100 else yy
+    if not 1 <= number <= 12:
+        raise ValueError(f"invalid contract month {number}")
+    return year, number
+
+
+def _first_business_day(year: int, month: int) -> Date:
+    first = np.datetime64(f"{year:04d}-{month:02d}-01", "D")
+    return Date.from_numpy(np.busday_offset(first, 0, roll="forward"))
 
 
 def _imm_quarter(year: int, month: int) -> tuple[Date, Date]:
@@ -41,25 +82,7 @@ def _calendar_month(year: int, month: int) -> tuple[Date, Date]:
 
 @dataclass(frozen=True)
 class FuturesContract:
-    """Exchange terms shared by every month of one futures contract.
-
-    Attributes
-    ----------
-    root : str
-        Ticker root, e.g. ``"SFR"``.
-    exchange_code : str
-        The exchange's product code, accepted as an alternative root.
-    rate_index : CurveKey
-        Daily fixing index.
-    rate_kind : RateKind
-        ``Compounded`` or ``Averaged`` over the reference window.
-    point_value : float
-        Currency per contract per basis point of rate (0.01 of price).
-    quarterly : bool
-        Whether only March, June, September and December months trade.
-    window : callable
-        ``(year, month) -> (start, end)`` reference period for a contract month.
-    """
+    """Exchange terms, including currency per basis point in point_value."""
 
     root: str
     exchange_code: str
@@ -98,29 +121,9 @@ _BY_ROOT = {**CONTRACTS, **{contract.exchange_code: contract for contract in CON
 
 
 def parse_ticker(ticker: str, as_of: Date | None = None) -> tuple[FuturesContract, int, int]:
-    """Contract, year and month of a futures ticker.
-
-    Parameters
-    ----------
-    ticker : str
-        Root, month code and year: ``SFRU26``. The exchange code may replace the root
-        (``SR3U26``). A single-digit year (``SFRU6``) needs ``as_of``.
-    as_of : Date, optional
-        Resolves a single-digit year to the earliest contract with that digit whose
-        reference period has not ended on ``as_of``. The search starts one decade back, so a
-        contract still fixing across a decade boundary resolves to itself.
-
-    Returns
-    -------
-    contract : FuturesContract
-    year, month : int
-
-    Raises
-    ------
-    ValueError
-        For an unknown root or month code, a non-quarterly month on a quarterly contract, or a
-        single-digit year without ``as_of``.
-    """
+    """Resolve root, month code and year. One-digit years select the earliest live window."""
+    if not isinstance(ticker, str):
+        raise ValueError("ticker must be a string")
     match = _TICKER.match(ticker.strip().upper())
     if match is None:
         raise ValueError(f"{ticker!r} is not a futures ticker such as 'SFRU26'")
@@ -142,122 +145,35 @@ def parse_ticker(ticker: str, as_of: Date | None = None) -> tuple[FuturesContrac
     raise AssertionError("unreachable: the next decade's contract has not ended")
 
 
-def _month_code(month: int) -> str:
-    return MONTH_CODES[month - 1]
-
-
 @serializable("SofrFuture")
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True)
 class SofrFuture(CommonObject, Priceable):
-    """A SOFR futures position identified by its ticker.
+    """A signed position in a monthly or quarterly SOFR future.
 
-    Parameters
-    ----------
-    ticker : str
-        Canonical ticker with a two-digit year, e.g. ``"SFRU26"``. Use :meth:`from_ticker`
-        for exchange codes or single-digit years.
-    contracts : float
-        Signed number of contracts.
-    entry_price : float, optional
-        Trade price; P&L is reported only when it is known.
-    convexity : float
-        Futures-over-forward rate adjustment, in decimal rate.
-    funding_id : str
-        Discounting convention for the reference-period leg.
+    Accepts dealer tickers (SFRU26) and exchange codes (SR3U26). Pass as_of
+    to require a live contract or resolve a single-digit year. Convexity is
+    an additive decimal rate. P&L requires an entry price in price points.
     """
 
     ticker: str
+    _: KW_ONLY
     contracts: float = 1.0
     entry_price: float | None = None
     convexity: float = 0.0
     funding_id: str = STDCSA
+    as_of: InitVar[Date | None] = None
+    contract: FuturesContract = field(init=False, compare=False, repr=False)
+    leg: Leg = field(init=False, compare=False, repr=False)
 
-    def __post_init__(self) -> None:
-        self.validate()
-
-    def _validate_impl(self, result: ValidationResult) -> None:
-        if not isinstance(self.ticker, str):
-            result.add_failure("ticker must be a string", path="ticker")
-            return
-        try:
-            contract, year, month = parse_ticker(self.ticker)
-        except ValueError as exc:
-            result.add_failure(str(exc), path="ticker")
-            return
-        canonical = f"{contract.root}{_month_code(month)}{year % 100:02d}"
-        if self.ticker != canonical:
-            result.add_failure(f"store the canonical ticker {canonical!r}", path="ticker")
-
-    @classmethod
-    def from_ticker(
-        cls,
-        ticker: str,
-        *,
-        as_of: Date | None = None,
-        contracts: float = 1.0,
-        entry_price: float | None = None,
-        convexity: float = 0.0,
-        funding_id: str = STDCSA,
-    ) -> SofrFuture:
-        """Build a position from any accepted ticker spelling.
-
-        Raises
-        ------
-        ValueError
-            For an unparseable ticker, or one whose reference period ended on or before ``as_of``.
-        """
-        contract, year, month = parse_ticker(ticker, as_of)
-        if as_of is not None and contract.window(year, month)[1] <= as_of:
-            raise ValueError(f"{ticker} reference period ended before {as_of}")
-        return cls(
-            ticker=f"{contract.root}{_month_code(month)}{year % 100:02d}",
-            contracts=float(contracts),
-            entry_price=None if entry_price is None else float(entry_price),
-            convexity=float(convexity),
-            funding_id=funding_id,
-        )
-
-    # -- terms read from the contract -----------------------------------------------------
-
-    def _terms(self) -> tuple[FuturesContract, int, int]:
-        return parse_ticker(self.ticker)
-
-    @property
-    def contract(self) -> FuturesContract:
-        return self._terms()[0]
-
-    @property
-    def ref_start(self) -> Date:
-        contract, year, month = self._terms()
-        return contract.window(year, month)[0]
-
-    @property
-    def ref_end(self) -> Date:
-        """The last fixing accrues up to this date."""
-        contract, year, month = self._terms()
-        return contract.window(year, month)[1]
-
-    @property
-    def currency(self) -> str:
-        return self.contract.rate_index.currency
-
-    @property
-    def index_name(self) -> str:
-        return str(self.contract.rate_index)
-
-    @property
-    def point_value(self) -> float:
-        return self.contract.point_value
-
-    @property
-    def legs(self) -> tuple[tuple[Leg, float], ...]:
-        """The reference period as one validated unit-notional leg.
-
-        Contract dates are good business days, so no adjustment; fixings read every
-        calendar day's rate (the exchange's weekday grid), hence ``no_holidays``.
-        """
-        contract, year, month = self._terms()
+    def __post_init__(self, as_of: Date | None) -> None:
+        contract, year, month = parse_ticker(self.ticker, as_of)
         start, end = contract.window(year, month)
+        if as_of is not None and end <= as_of:
+            raise ValueError(f"{self.ticker} reference period ended by {as_of}")
+        if not 2000 <= year <= 2099:
+            raise ValueError("two-digit tickers require a contract year in 2000–2099")
+        object.__setattr__(self, "ticker", f"{contract.root}{MONTH_CODES[month - 1]}{year % 100:02d}")
+        object.__setattr__(self, "contract", contract)
         leg = Leg(
             effective=start,
             maturity=end,
@@ -270,5 +186,70 @@ class SofrFuture(CommonObject, Priceable):
             coupon=FloatingCoupon(contract.rate_index, rate_kind=contract.rate_kind),
             observation=ObservationConvention(reset_frequency=Frequency.Daily, calendar="no_holidays"),
         )
-        leg.validate()
-        return ((leg, 1.0),)
+        object.__setattr__(self, "leg", leg)
+        self.validate()
+
+    def _validation_components(self) -> dict[str, Leg]:
+        return {"leg": self.leg}
+
+    def _validate_impl(self, result: ValidationResult) -> None:
+        for name in ("contracts", "convexity", "entry_price"):
+            value = getattr(self, name)
+            if name == "entry_price" and value is None:
+                continue
+            if not finite_amount(value):
+                result.add_failure("expected a finite number", path=name)
+        try:
+            funding_curve_name(self.currency, self.funding_id)
+        except (TypeError, ValueError) as exc:
+            result.add_failure(str(exc), path="funding_id")
+
+    @classmethod
+    def from_contract_month(
+        cls,
+        *,
+        contract: str,
+        month: str | tuple[int, int],
+        as_of: Date,
+        contracts: float = 1.0,
+        entry_price: float | None = None,
+        convexity: float = 0.0,
+        funding_id: str = STDCSA,
+    ) -> SofrFuture:
+        """Resolve an exchange contract month such as SR3 and 2026-09."""
+        year, number = _contract_month(month)
+        if not 2000 <= year <= 2099:
+            raise ValueError("two-digit tickers require a contract year in 2000–2099")
+        return cls(
+            f"{contract}{MONTH_CODES[number - 1]}{year % 100:02d}",
+            as_of=as_of,
+            contracts=contracts,
+            entry_price=entry_price,
+            convexity=convexity,
+            funding_id=funding_id,
+        )
+
+    @property
+    def ref_start(self) -> Date:
+        return self.leg.effective
+
+    @property
+    def ref_end(self) -> Date:
+        return self.leg.maturity
+
+    @property
+    def currency(self) -> str:
+        return self.leg.currency
+
+    @property
+    def rate_index(self) -> CurveKey:
+        return self.contract.rate_index
+
+    @property
+    def point_value(self) -> float:
+        return self.contract.point_value
+
+    @property
+    def legs(self) -> tuple[tuple[Leg, float], ...]:
+        """One reference period at unit notional."""
+        return ((self.leg, 1.0),)

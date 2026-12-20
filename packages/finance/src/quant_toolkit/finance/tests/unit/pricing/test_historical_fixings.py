@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, Term, TermType
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -53,10 +52,10 @@ def _market() -> MarketContext:
     return MarketContext(as_of=Date.from_numpy(ORIGIN), curves={yield_curve.name: yield_curve, "USD.STDCSA": yield_curve})
 
 
-def _seasoned_book() -> list[Swap]:
+def _seasoned_book() -> list[FixedFloatSwap]:
     # Final accrual ends before the curve date but a long payment delay leaves it unpaid:
     # its floating coupon is pure history and must have zero index risk.
-    pure_history = Swap.fixed_float_swap(
+    pure_history = FixedFloatSwap(
         notional=25e6,
         rate_index="USD.SOFR.1D",
         fixed_rate=0.04,
@@ -66,7 +65,7 @@ def _seasoned_book() -> list[Swap]:
     )
     # The middle annual coupon straddles the curve origin, so only its remaining daily
     # observations carry projection risk. Its first annual payment is already expired.
-    straddling = Swap.fixed_float_swap(
+    straddling = FixedFloatSwap(
         notional=25e6,
         rate_index="USD.SOFR.1D",
         fixed_rate=0.04,

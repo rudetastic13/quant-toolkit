@@ -157,7 +157,7 @@ Set `rebind_template=True` to recompute it in the bumped markets. The swaption
 
 ### 3.2 US Treasury bonds (phase B)
 
-**Instrument** — `packages/finance/src/quant_toolkit/finance/instruments/resolution/bond.py`:
+**Instrument** — `packages/finance/src/quant_toolkit/finance/products/bond.py`:
 
 ```python
 @dataclass(kw_only=True)
@@ -263,7 +263,7 @@ tents and `U` carries its curvature.
 
 ### 3.3 Treasury bond and note futures (phase F)
 
-**Contract table** — `packages/finance/src/quant_toolkit/finance/instruments/resolution/treasury_futures.py`, data, not code
+**Contract table** — `packages/finance/src/quant_toolkit/finance/products/treasury_futures.py`, data, not code
 (the row values below are from CME's published specifications and must be re-verified against
 the current CBOT rulebook chapters 18–21/26 when implemented; they are inputs, not derived facts):
 

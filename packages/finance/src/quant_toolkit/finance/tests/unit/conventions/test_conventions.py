@@ -242,8 +242,10 @@ class TestBundledFixingConventions(UnitTest):
 
     def test_swap_float_leg_reads_the_family_fixing_calendar(self):
         from quant_toolkit.finance.dates import Date
-        from quant_toolkit.finance.instruments.resolution import Swap
+        from quant_toolkit.finance.products import FixedFloatSwap
 
-        swap = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=Date(2026, 6, 1))
+        swap = FixedFloatSwap(
+            notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="2Y", as_of=Date(2026, 6, 1)
+        )
         floating = next(leg for leg in swap if leg.is_floating)
         self.assertEqual(floating.observation.calendar, "us_sifma")

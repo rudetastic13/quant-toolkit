@@ -12,7 +12,7 @@ dataclasses, so mutate-and-reprice is not supported — build a new instrument i
 same contract the portfolio path already implies).
 
 Pricers self-register in ``pricer_registry`` keyed by the instrument class they price
-(``@register_with(pricer_registry, Swap)`` on ``LegPricer``).  :func:`compile_instruments` is
+(``@register_with(pricer_registry, FixedFloatSwap)`` on ``LegPricer``).  :func:`compile_instruments` is
 the one lookup everything uses, so no caller names a concrete pricer.  It imports
 ``quant_toolkit.finance.pricing`` lazily so ``instruments`` carries no import-time dependency
 on the pricing layer (pricing already imports instruments).
@@ -31,7 +31,7 @@ from quant_toolkit.common.registry import Registry
 # "pv", "leg_pvs", "cashflows") and rejects the rest.
 PricingRequest = str
 
-# instrument class -> pricer class (LegPricer registers Swap, Deposit and Fra, ...)
+# instrument class -> pricer class (LegPricer registers FixedFloatSwap, Deposit and Fra, ...)
 pricer_registry: Registry[type[Pricer]] = Registry(name="Pricers")
 
 

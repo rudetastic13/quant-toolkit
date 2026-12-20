@@ -1,14 +1,8 @@
-"""Vanilla interest-rate swaps: a fixed leg against a floating leg.
-
-``FixedFloatSwap`` is any single-currency fixed-versus-floating swap. ``OISSwap`` narrows it to a
-floating leg that compounds an overnight index. Both are built from trader terms with
-``.receive(...)`` or ``.pay(...)``: the conventions of ``rate_index`` fill in everything else, and
-every keyword override is routed to the leg it belongs to. A product stores its two legs, its
-direction and its funding identifier; currency, index and fixed rate are read from the legs.
-"""
+"""Single-currency fixed versus floating swaps."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from dataclasses import replace as _replace
 from typing import Self
@@ -17,47 +11,143 @@ from quant_toolkit.common.object import CommonObject, ValidationResult, serializ
 from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, default_registry
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, Term
 from quant_toolkit.finance.dates.enums.fixing_type import FixingType
+from quant_toolkit.finance.instruments.conventions import frequency_for_tenor
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 from quant_toolkit.finance.instruments.enums import RateKind
-from quant_toolkit.finance.instruments.leg import FixedCoupon, FloatingCoupon, Leg, ObservationConvention, Principal
+from quant_toolkit.finance.instruments.leg import (
+    CouponEvent,
+    CouponSchedule,
+    FixedCoupon,
+    FloatingCoupon,
+    Leg,
+    ObservationConvention,
+    Principal,
+)
 from quant_toolkit.finance.instruments.priceable import Priceable
-from quant_toolkit.finance.instruments.resolution.resolver import STDCSA, funding_curve_name, resolve_effective
+from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_name, resolve_effective, resolve_index
 
 
-def _use(override, convention):
-    """Explicit override wins; ``None`` means "take the convention"."""
+def _use[T](override: T | None, convention: T) -> T:
+    """Use conventions for omitted terms, preserving explicit zeros."""
     return override if override is not None else convention
 
 
 @serializable("FixedFloatSwap")
-@dataclass(frozen=True, kw_only=True, repr=False)
+@dataclass(frozen=True, init=False)
 class FixedFloatSwap(CommonObject, Priceable):
-    """A single-currency swap of a fixed leg against a wholly floating leg.
+    """Receive fixed for positive notional, pay fixed for negative notional.
 
-    Parameters
-    ----------
-    fixed_leg : Leg
-        Wholly fixed. A step-up is allowed; a swaption needs a single rate.
-    floating_leg : Leg
-        Every period index-linked.
-    receive_fixed : bool
-        True receives the fixed leg and pays the floating leg.
-    funding_id : str
-        Discounting convention, e.g. ``"STDCSA"`` for ``USD.STDCSA``.
+    Rates and spreads are annual decimals. The floating index defaults to USD
+    SOFR. Supply a full key or a family and, for term indices, an index tenor.
+    Dates default to spot and ten years from effective. A Term effective is
+    relative to as_of, a Term maturity is relative to effective.
 
-    Notes
-    -----
-    Construction validates the legs and their pairing and raises ``ValidationException``
-    with paths such as ``floating_leg.coupon.rate_index``. ``legs`` yields the receive leg
-    first, the order the pricer compiles them in.
+    For custom schedules pass fixed_leg, floating_leg and receive_fixed instead
+    of trader terms. Only the resolved legs, direction and funding are stored.
     """
 
     fixed_leg: Leg
     floating_leg: Leg
-    receive_fixed: bool = True
-    funding_id: str = STDCSA
+    receive_fixed: bool
+    funding_id: str
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        notional: float | None = None,
+        fixed_rate: float | None = None,
+        rate_index: str | CurveKey | None = None,
+        currency: str | None = None,
+        index_tenor: str | Term | None = None,
+        tenor: str | None = None,
+        effective: Date | Term | None = None,
+        maturity: Date | Term | None = None,
+        as_of: Date | None = None,
+        funding_id: str = STDCSA,
+        fixed_frequency: Frequency | None = None,
+        float_frequency: Frequency | None = None,
+        fixed_day_count: DayCountMethod | None = None,
+        float_day_count: DayCountMethod | None = None,
+        payment_delay: Term | None = None,
+        reset_frequency: Frequency | None = None,
+        fixing_calendar: str | None = None,
+        fixing_type: FixingType | None = None,
+        float_rate_kind: RateKind | None = None,
+        spread: float | None = None,
+        cap: float | None = None,
+        floor: float | None = None,
+        index_floor: float | None = None,
+        rate_lookback: Term | None = None,
+        rate_lockout: Term | None = None,
+        registry: ConventionRegistry = default_registry,
+        fixed_leg: Leg | None = None,
+        floating_leg: Leg | None = None,
+        receive_fixed: bool | None = None,
+    ) -> None:
+        if fixed_leg is not None or floating_leg is not None or receive_fixed is not None:
+            economics = (notional, fixed_rate, rate_index, currency, index_tenor)
+            coupon = (float_rate_kind, spread, cap, floor, index_floor, rate_lookback, rate_lockout)
+            dates = (tenor, effective, maturity, as_of, fixed_frequency, float_frequency, payment_delay)
+            accrual = (fixed_day_count, float_day_count, reset_frequency, fixing_calendar, fixing_type)
+            if any(value is not None for value in (*economics, *dates, *accrual, *coupon)):
+                raise TypeError("supply either resolved legs or swap terms")
+            receive_fixed = _use(receive_fixed, True)
+        else:
+            if notional is None or fixed_rate is None:
+                raise TypeError("a swap requires notional and fixed_rate")
+            if isinstance(notional, bool):
+                raise TypeError("notional must be a number")
+            receive_fixed = bool(notional >= 0)
+            key, idx = resolve_index(_use(rate_index, "SOFR"), currency, index_tenor, registry)
+            conv = registry.get(key)
+            swp = conv.swap
+            fixed_conv, float_conv = swp.fixed_leg, swp.float_leg
+
+            effective = resolve_effective(effective, as_of, swp.spot_lag, swp.spot_calendar)
+            if maturity is None:
+                maturity = Term.from_str(_use(tenor, "10Y"))
+            if not isinstance(maturity, Date):
+                maturity = effective + maturity
+            fixed_leg = Leg(
+                effective=effective,
+                maturity=maturity,
+                currency=key.currency,
+                principal=Principal(abs(float(notional))),
+                payment_frequency=_use(fixed_frequency, fixed_conv.payment_frequency),
+                day_count_method=_use(fixed_day_count, fixed_conv.day_count_method),
+                business_day_convention=fixed_conv.business_day_convention,
+                roll_convention=fixed_conv.roll_convention,
+                pay_calendar=fixed_conv.pay_calendar,
+                payment_delay=_use(payment_delay, fixed_conv.payment_delay),
+                coupon=FixedCoupon(fixed_rate),
+            )
+            floating_leg = fixed_leg.replace(  # shares the principal, dates and currency
+                payment_frequency=_use(float_frequency, conv.float_leg_payment_frequency(idx)),
+                day_count_method=_use(float_day_count, conv.float_leg_day_count),
+                business_day_convention=float_conv.business_day_convention,
+                roll_convention=float_conv.roll_convention,
+                pay_calendar=float_conv.pay_calendar,
+                payment_delay=_use(payment_delay, float_conv.payment_delay),
+                coupon=FloatingCoupon(
+                    key,
+                    rate_kind=_use(float_rate_kind, float_conv.coupon_type.rate_kind),
+                    spread=_use(spread, 0.0),
+                    cap=cap,
+                    floor=floor,
+                    index_floor=index_floor,
+                ),
+                observation=ObservationConvention(
+                    reset_frequency=_use(reset_frequency, conv.float_leg_reset_frequency(idx)),
+                    fixing_type=_use(fixing_type, idx.family.fixing_type),
+                    calendar=_use(fixing_calendar, idx.family.fixing_calendar),
+                    lookback=_use(rate_lookback, float_conv.rate_lookback),
+                    lockout=_use(rate_lockout, float_conv.rate_lockout),
+                ),
+            )
+        object.__setattr__(self, "fixed_leg", fixed_leg)
+        object.__setattr__(self, "floating_leg", floating_leg)
+        object.__setattr__(self, "receive_fixed", receive_fixed)
+        object.__setattr__(self, "funding_id", funding_id)
         self.validate()
 
     def _validation_components(self) -> dict[str, object]:
@@ -65,6 +155,9 @@ class FixedFloatSwap(CommonObject, Priceable):
 
     def _validate_impl(self, result: ValidationResult) -> None:
         fixed, floating = self.fixed_leg, self.floating_leg
+        for name, leg in (("fixed_leg", fixed), ("floating_leg", floating)):
+            if not isinstance(leg, Leg):
+                result.add_failure("expected a Leg", path=name, category=Category.InvalidPairing)
         if isinstance(fixed, Leg) and not fixed.is_fixed:
             result.add_failure(
                 "the fixed leg must be wholly fixed", path="fixed_leg.coupon", category=Category.InvalidPairing
@@ -75,6 +168,22 @@ class FixedFloatSwap(CommonObject, Priceable):
                 path="floating_leg.coupon",
                 category=Category.InvalidPairing,
             )
+        if isinstance(floating, Leg) and isinstance(floating.observation, ObservationConvention):
+            key = floating.rate_index
+            # The schedule currently projects over the entire reset interval.
+            if isinstance(key, CurveKey) and key.is_projection and not key.is_overnight:
+                reset = floating.observation.reset_frequency
+                cadence = floating.payment_frequency if reset is None else reset
+                try:
+                    matches = cadence == frequency_for_tenor(key.tenor)
+                except ValueError:
+                    matches = False
+                if not matches:
+                    result.add_failure(
+                        "term index projection requires a reset frequency matching the index tenor",
+                        path="floating_leg.observation.reset_frequency",
+                        category=Category.InvalidProjection,
+                    )
         if isinstance(fixed, Leg) and isinstance(floating, Leg) and fixed.currency != floating.currency:
             result.add_failure(
                 "both legs must pay the same currency", path="floating_leg.currency", category=Category.InvalidPairing
@@ -87,8 +196,6 @@ class FixedFloatSwap(CommonObject, Priceable):
             except (TypeError, ValueError) as exc:
                 result.add_failure(str(exc), path="funding_id")
 
-    # -- what the swap is, read from its legs ---------------------------------------------
-
     @property
     def currency(self) -> str:
         """Payment currency of both legs."""
@@ -100,9 +207,9 @@ class FixedFloatSwap(CommonObject, Priceable):
         return self.floating_leg.rate_index
 
     @property
-    def index_name(self) -> str:
-        """The projection key as text, as the leg pricer resolves curves."""
-        return str(self.rate_index)
+    def notional(self) -> float:
+        """Signed opening balance of the fixed leg."""
+        return self.fixed_leg.notional if self.receive_fixed else -self.fixed_leg.notional
 
     @property
     def fixed_rate(self) -> float:
@@ -127,7 +234,7 @@ class FixedFloatSwap(CommonObject, Priceable):
         """Signed legs in compile order: receive (+1), then pay (-1)."""
         return ((self.receive_leg, 1.0), (self.pay_leg, -1.0))
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Leg]:
         """Yield the legs in compile order (receive, pay)."""
         yield self.receive_leg
         yield self.pay_leg
@@ -140,178 +247,30 @@ class FixedFloatSwap(CommonObject, Priceable):
         """Return a validated copy with the supplied fields changed."""
         return _replace(self, **changes)
 
-    def __repr__(self) -> str:
-        side = "rec" if self.receive_fixed else "pay"
-        fixed = self.fixed_leg
-        rate = f"{fixed.fixed_rate:.3%}" if fixed.is_constant_coupon else "step-up"
-        notional = fixed.notional
-        size = f"{notional / 1e6:g}mm" if notional >= 1e6 else f"{notional:g}"
-        return (
-            f"{type(self).__name__}({side} {rate} vs {self.rate_index}, {size} {self.currency}, "
-            f"{fixed.effective} -> {fixed.maturity})"
-        )
-
-    # -- trader constructors -------------------------------------------------------------
-
-    @classmethod
-    def receive(cls, **terms) -> Self:
-        """Receive fixed. See :meth:`build` for the terms."""
-        return cls.build(receive_fixed=True, **terms)
-
-    @classmethod
-    def pay(cls, **terms) -> Self:
-        """Pay fixed. See :meth:`build` for the terms."""
-        return cls.build(receive_fixed=False, **terms)
-
-    @classmethod
-    def build(
-        cls,
-        *,
-        receive_fixed: bool,
-        fixed_rate: float,
-        notional: float,
-        rate_index: str | CurveKey,
-        tenor: str = "10Y",
-        effective: Date | Term | None = None,
-        maturity: Date | Term | None = None,
-        as_of: Date | None = None,
-        funding_id: str = STDCSA,
-        fixed_frequency: Frequency | None = None,
-        float_frequency: Frequency | None = None,
-        fixed_day_count: DayCountMethod | None = None,
-        float_day_count: DayCountMethod | None = None,
-        payment_delay: Term | None = None,
-        reset_frequency: Frequency | None = None,
-        fixing_calendar: str | None = None,
-        fixing_type: FixingType | None = None,
-        float_rate_kind: RateKind | None = None,
-        spread: float = 0.0,
-        cap: float | None = None,
-        floor: float | None = None,
-        index_floor: float | None = None,
-        rate_lookback: Term | None = None,
-        rate_lockout: Term | None = None,
-        registry: ConventionRegistry = default_registry,
-    ) -> Self:
-        """Build a swap from trader terms; the index's conventions fill the rest.
-
-        Parameters
-        ----------
-        receive_fixed : bool
-            Direction. Prefer :meth:`receive` or :meth:`pay`.
-        fixed_rate : float
-            Annual decimal rate.
-        notional : float
-            Unsigned amount in the index's currency.
-        rate_index : str or CurveKey
-            Full projection key, e.g. ``"USD.SOFR.1D"`` or ``"USD.CME-TERM-SOFR.3M"``. The
-            currency is the key's.
-        tenor : str
-            Length when ``maturity`` is omitted.
-        effective : Date, Term or None
-            A date, an offset from ``as_of`` rolled on the spot calendar, or ``None`` for spot.
-        maturity : Date, Term or None
-            A date, an offset from the effective date, or ``None`` for ``tenor``.
-        as_of : Date, optional
-            Trade date, read only when ``effective`` is not a date. Defaults to today.
-        fixed_frequency, float_frequency, fixed_day_count, float_day_count, payment_delay
-            Leg dating overrides; ``None`` takes the convention.
-        reset_frequency, fixing_calendar, fixing_type, rate_lookback, rate_lockout
-            Floating-leg observation overrides.
-        float_rate_kind : RateKind, optional
-            Single fixing, compounded or averaged; defaults to the convention.
-        spread, cap, floor, index_floor : float
-            Floating coupon shaping.
-
-        Raises
-        ------
-        ValueError
-            If the notional is negative or maturity does not follow effective.
-        ValidationException
-            If the resulting legs or their pairing are invalid.
-        """
-        if notional < 0:
-            raise ValueError("notional is unsigned; use .pay(...) to pay fixed")
-        key = CurveKey.parse(rate_index)
-        conv = registry.get(key)
-        idx, swp = registry.index(key), conv.swap
-        fixed_conv, float_conv = swp.fixed_leg, swp.float_leg
-
-        effective = resolve_effective(effective, as_of, swp.spot_lag, swp.spot_calendar)
-        if maturity is None:
-            maturity = Term.from_str(tenor)
-        if not isinstance(maturity, Date):
-            maturity = effective + maturity
-        if maturity <= effective:
-            raise ValueError(f"maturity {maturity} is not after effective {effective}")
-
-        fixed_leg = Leg(
-            effective=effective,
-            maturity=maturity,
-            currency=key.currency,
-            principal=Principal(float(notional)),
-            payment_frequency=_use(fixed_frequency, fixed_conv.payment_frequency),
-            day_count_method=_use(fixed_day_count, fixed_conv.day_count_method),
-            business_day_convention=fixed_conv.business_day_convention,
-            roll_convention=fixed_conv.roll_convention,
-            pay_calendar=fixed_conv.pay_calendar,
-            payment_delay=_use(payment_delay, fixed_conv.payment_delay),
-            coupon=FixedCoupon(fixed_rate),
-        )
-        floating_leg = fixed_leg.replace(  # shares the principal, dates and currency
-            payment_frequency=_use(float_frequency, conv.float_leg_payment_frequency(idx)),
-            day_count_method=_use(float_day_count, conv.float_leg_day_count),
-            business_day_convention=float_conv.business_day_convention,
-            roll_convention=float_conv.roll_convention,
-            pay_calendar=float_conv.pay_calendar,
-            payment_delay=_use(payment_delay, float_conv.payment_delay),
-            coupon=FloatingCoupon(
-                key,
-                rate_kind=_use(float_rate_kind, float_conv.coupon_type.rate_kind),
-                spread=spread,
-                cap=cap,
-                floor=floor,
-                index_floor=index_floor,
-            ),
-            observation=ObservationConvention(
-                reset_frequency=_use(reset_frequency, conv.float_leg_reset_frequency(idx)),
-                fixing_type=_use(fixing_type, idx.family.fixing_type),
-                calendar=_use(fixing_calendar, idx.family.fixing_calendar),
-                lookback=_use(rate_lookback, float_conv.rate_lookback),
-                lockout=_use(rate_lockout, float_conv.rate_lockout),
-            ),
-        )
-        return cls(fixed_leg=fixed_leg, floating_leg=floating_leg, receive_fixed=receive_fixed, funding_id=funding_id)
-
 
 @serializable("OISSwap")
-@dataclass(frozen=True, kw_only=True, repr=False)
 class OISSwap(FixedFloatSwap):
-    """A fixed leg against an overnight index compounded over each period.
-
-    Construction also checks that the floating leg compounds an overnight index. The
-    constructors default the index to ``USD.SOFR.1D``.
-    """
+    """Fixed against compounded overnight fixings, including dated spreads."""
 
     def _validate_impl(self, result: ValidationResult) -> None:
-        floating = self.floating_leg
-        if not isinstance(floating, Leg) or not isinstance(floating.coupon, FloatingCoupon):
+        if not isinstance(self.floating_leg, Leg):
             return
-        coupon = floating.coupon
+        coupon = self.floating_leg.coupon
+        if isinstance(coupon, CouponSchedule):
+            if isinstance(coupon.events, (tuple, list)):
+                for i, event in enumerate(coupon.events):
+                    if isinstance(event, CouponEvent):
+                        self._check_overnight(event.coupon, f"floating_leg.coupon.events[{i}].coupon", result)
+        else:
+            self._check_overnight(coupon, "floating_leg.coupon", result)
+
+    @staticmethod
+    def _check_overnight(coupon: object, path: str, result: ValidationResult) -> None:
+        if not isinstance(coupon, FloatingCoupon):
+            return
         if isinstance(coupon.rate_index, CurveKey) and not coupon.rate_index.is_overnight:
             result.add_failure(
-                "an OIS floating leg projects an overnight index",
-                path="floating_leg.coupon.rate_index",
-                category=Category.InvalidPairing,
+                "expected an overnight index", path=f"{path}.rate_index", category=Category.InvalidPairing
             )
         if coupon.rate_kind is not RateKind.Compounded:
-            result.add_failure(
-                "an OIS floating leg compounds its fixings",
-                path="floating_leg.coupon.rate_kind",
-                category=Category.InvalidPairing,
-            )
-
-    @classmethod
-    def build(cls, *, rate_index: str | CurveKey = "USD.SOFR.1D", **terms) -> Self:
-        """As :meth:`FixedFloatSwap.build`, with the overnight index defaulting to ``USD.SOFR.1D``."""
-        return super().build(rate_index=rate_index, **terms)
+            result.add_failure("expected compounding", path=f"{path}.rate_kind", category=Category.InvalidPairing)

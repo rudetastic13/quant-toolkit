@@ -14,10 +14,10 @@ from quant_toolkit.common.testing import PerformanceTest
 from quant_toolkit.common.testing.benchmark import Benchmark, BenchmarkSuite, expects_dir_for
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, FixedCoupon, Leg, Principal
-from quant_toolkit.finance.instruments.resolution import Swap
+from quant_toolkit.finance.products import FixedFloatSwap
 
 AS_OF = Date(2026, 6, 1)
-SWAP = Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
+SWAP = FixedFloatSwap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF)
 SCHEDULED = Leg(
     effective=AS_OF,
     maturity=Date(2056, 6, 1),

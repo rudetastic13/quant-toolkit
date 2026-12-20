@@ -307,7 +307,7 @@ class TestCompositeThroughNumbaEngine(UnitTest):
     def setUp(self):
         pytest.importorskip("numba")
         from quant_toolkit.finance.dates import Date
-        from quant_toolkit.finance.instruments.resolution import Swap
+        from quant_toolkit.finance.products import FixedFloatSwap
         from quant_toolkit.finance.markets.context import MarketContext
         from quant_toolkit.finance.markets.curves import YieldCurve
         from quant_toolkit.finance.pricing.pricers import SwapPricer
@@ -328,8 +328,8 @@ class TestCompositeThroughNumbaEngine(UnitTest):
         self.market_atom = market(self.atom)
         self.market_fn = market
         book = [
-            Swap.fixed_float_swap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
-            Swap.fixed_float_swap(notional=2e6, rate_index="USD.SOFR.1D", fixed_rate=0.042, tenor="7Y", as_of=self.as_of),
+            FixedFloatSwap(notional=1e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of),
+            FixedFloatSwap(notional=2e6, rate_index="USD.SOFR.1D", fixed_rate=0.042, tenor="7Y", as_of=self.as_of),
         ]
         self.program = SwapPricer().compile(book)
 

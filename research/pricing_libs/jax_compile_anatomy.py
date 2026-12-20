@@ -33,7 +33,8 @@ import jax
 jax.config.update("jax_enable_x64", True)
 
 from quant_toolkit.finance.dates import Date  # noqa: E402
-from quant_toolkit.finance.instruments.resolution import Swap, curve_name  # noqa: E402
+from quant_toolkit.finance.instruments.resolver import curve_name  # noqa: E402
+from quant_toolkit.finance.products import FixedFloatSwap  # noqa: E402
 from quant_toolkit.finance.markets.context import MarketContext  # noqa: E402
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve  # noqa: E402
 from quant_toolkit.finance.pricing.calibration import (  # noqa: E402
@@ -68,7 +69,7 @@ def build_market(as_of: Date):
 def book(as_of: Date, n: int) -> list:
     tenors = ["2Y", "3Y", "5Y", "7Y", "10Y"]
     return [
-        Swap.fixed_float_swap(
+        FixedFloatSwap(
             notional=(1.0 + i) * 1e6,
             rate_index="USD.SOFR.1D",
             fixed_rate=0.04,
