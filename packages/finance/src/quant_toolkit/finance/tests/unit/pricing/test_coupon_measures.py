@@ -1,8 +1,11 @@
 """pv01, annuity and par_coupon: fixed coupon flows only, principal excluded."""
 import dataclasses
+from unittest.mock import patch
 
 import numpy as np
+import pytest
 
+from quant_toolkit.common.graph import Run
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
@@ -11,7 +14,9 @@ from quant_toolkit.finance.products import Deposit, FixedFloatSwap, SofrFuture, 
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
+from quant_toolkit.finance.pricing.graphs import LEG_GRAPH
 from quant_toolkit.finance.pricing.pricers import LegPricer
+from quant_toolkit.finance.pricing.types import Backend
 
 CURVE = "USD.SOFR.1D"
 BP = 1e-4
@@ -92,6 +97,59 @@ class TestCouponMeasures(UnitTest):
     def test_coupon_measures_are_on_request_only(self):
         self.assertEqual(self._swap()(self.market).extras, {})
         self.assertLessEqual({"pv01", "annuity", "par_coupon"}, set(self._swap().requests()))
+
+    def test_combined_batch_shares_one_pass_and_preserves_request_order(self):
+        program = LegPricer().compile([self._swap(), self._swap(-10e6)])
+        names = ["pv01", "pv", "leg_pvs", "par_coupon", "annuity"]
+        with patch.object(program, "reprice", wraps=program.reprice) as reprice:
+            result = program.price(self.market, names)
+            reprice.assert_called_once()
+        self.assertIsNone(result.cashflows)
+        self.assertEqual(list(result.as_dict(names)), names)
+        self.assertEqual(result.leg_pv.shape, (4,))
+        self.assertAlmostEqual(result.get("pv01")[0], -result.get("pv01")[1], delta=1e-10)
+        self.assertAlmostEqual(result.get("par_coupon")[0], result.get("par_coupon")[1], delta=1e-12)
+
+    def test_graph_extends_requests_and_reuses_only_geometry_on_market_fork(self):
+        program = LegPricer().compile([self._swap()])
+        run = Run(LEG_GRAPH, {"program": program, "market": self.market, "backend": None}, profile=True)
+        base = run["pv"].copy()
+        self.assertNotIn("geometry", [event.key for event in run.events])
+        run.get("annuity", "par_coupon")
+        self.assertEqual(run.pending("pv01"), ("pv01",))
+        np.testing.assert_allclose(run["pv01"], run["annuity"] * BP, rtol=1e-12)
+        keys = [event.key for event in run.events]
+        self.assertEqual(keys.count("fixed_coupons"), 1)
+        self.assertEqual(keys.count("kernel"), 1)
+
+        shocked = self.market.bump(CURVE, BP)
+        child = run.fork({"market": shocked})
+        self.assertIs(child["geometry"], run["geometry"])
+        self.assertIn("kernel", child.pending("par_coupon"))
+        fresh = program.price(shocked, ["par_coupon"])
+        np.testing.assert_array_equal(child["par_coupon"], fresh.get("par_coupon"))
+        self.assertNotEqual(child["pv"][0], base[0])
+        np.testing.assert_array_equal(run["pv"], base)
+
+    def test_coupon_and_risk_share_adjoint_only_when_backend_allows(self):
+        pytest.importorskip("numba")
+        program = LegPricer().compile([self._swap()], backend=Backend.Numpy)
+        engine = program.prepare(self.market, backend=Backend.Numba)
+        names = ["pv", "annuity", "par_coupon", "dv01", "zero_ladder"]
+        with (
+            patch.object(engine, "value_and_grad", wraps=engine.value_and_grad) as adjoint,
+            patch.object(program, "reprice", wraps=program.reprice) as reprice,
+        ):
+            fused = program.price(self.market, names, backend=Backend.Numba)
+            adjoint.assert_called_once()
+            reprice.assert_not_called()
+            adjoint.reset_mock()
+            separate = program.price(self.market, names)
+            adjoint.assert_called_once()
+            reprice.assert_called_once()
+        self.assertEqual(list(fused.extras), ["annuity", "dv01", "par_coupon", "zero_ladder"])
+        for name in ("pv", "par_coupon", "annuity", "dv01"):
+            np.testing.assert_allclose(fused.get(name), separate.get(name), rtol=1e-11, atol=1e-12)
 
     def test_a_coupon_change_after_another_edit_still_applies(self):
         # regression: on the old flat leg, an earlier replace froze the coupon the pricer read
