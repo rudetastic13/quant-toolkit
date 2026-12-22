@@ -400,7 +400,7 @@ class RiskTemplate:
             warnings.append(f"leverage {leverage[k]:.3g} at {self.label(int(k))}")
 
         # unit sensitivities: each instrument at its own quote, unit size
-        unit = self._unit_risk(market, curves, pillar_dates, backend)
+        unit = self._unit_risk(market, curves, pillar_dates, backend, touched.pv, jacobian)
         response_unit = unit @ transfer
         sensitivity = np.diag(response_unit).copy()
         off = np.abs(response_unit - np.diag(sensitivity))
@@ -438,13 +438,16 @@ class RiskTemplate:
             _anchors=anchors,
         )
 
-    def _unit_risk(self, market, curves, pillar_dates, backend) -> FloatArray:
+    def _unit_risk(
+        self, market, curves, pillar_dates, backend, implied_quotes: FloatArray, jacobian: FloatArray
+    ) -> FloatArray:
         """Pillar risk (K, P) of each instrument built at its implied quote in unit size."""
         from quant_toolkit.finance.instruments.priceable import compile_instruments
 
-        legs, leg_rows, futures, future_rows = [], [], [], []
+        legs, leg_rows = [], []
+        out = np.empty_like(jacobian)
         for k, h in enumerate(self.instruments):
-            implied = float(h.implied(market))
+            implied = float(implied_quotes[k])
             if isinstance(h, SwapHelper):
                 legs.append(h.swap.with_fixed_coupon(implied))
                 leg_rows.append(k)
@@ -455,17 +458,13 @@ class RiskTemplate:
                 legs.append(dataclasses.replace(h.fra, rate=implied, notional=1.0))
                 leg_rows.append(k)
             elif isinstance(h, FuturesHelper):
-                futures.append(dataclasses.replace(h.future, contracts=1.0))
-                future_rows.append(k)
+                # One contract loses one point value per bp rise in the adjusted futures rate.
+                out[k] = -1e4 * h.future.point_value * jacobian[k]
             else:
                 raise NotImplementedError(f"no unit instrument for helper type {type(h).__name__}")
-        out = np.zeros((len(self.instruments), int(sum(pillar_dates[c].size for c in curves))), dtype=np.float64)
         if legs:
             risk = pillar_risk(compile_instruments(legs), market, backend=backend).aligned(curves, pillar_dates)
             out[leg_rows] = risk.values
-        if futures:
-            risk = pillar_risk(compile_instruments(futures), market, backend=backend).aligned(curves, pillar_dates)
-            out[future_rows] = risk.values
         return out
 
 

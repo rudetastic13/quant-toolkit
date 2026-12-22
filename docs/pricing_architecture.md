@@ -410,10 +410,24 @@ target = CurveDefinition("USD.SOFR.1D", CurveInterpolator.LogLinearDF, discount_
 result = CurveCalibrator(helpers, GlobalSolver(), target).calibrate(base, jacobian=True)
 result.solver_result.converged          # True
 abs(result.residuals).max()             # ~1.9e-15  (every quote repriced)
+print(result.report())                  # target, curve reads, solver and fit by pillar
+result.rows[0].residual_bp              # implied minus market, in basis points
 ```
 
 Swap `GlobalSolver()` for `Bootstrapper()` to bootstrap pillar-by-pillar with this local scheme;
 both agree to ~1e-9.
+
+Each solver trial prices the swap and basis rows together, runs one futures strip
+and groups simple rates by curve and day count. Rows return in pillar order, matching
+`result.residuals` and the Jacobian. The report uses decimal rates for quotes and
+basis points for errors. Use `result.rows` to consume the same data in an application.
+
+The target selects the parameter block to fit. For example, a spread helper receiving
+SOFR against Fed Funds plus spread can set `target="USD.FEDFUND.1D"` to fit the paying
+index while preserving the quote sign. The helper’s `projection_keys` and `discount_keys`
+identify curve reads. `result.dependencies` lists the other parameter owners behind
+those reads. A self-funded SOFR solve therefore has no external dependency even when
+the program reads both `USD.SOFR.1D` and its funding alias `USD.STDCSA`.
 
 For a registered target, the calibrator moves the atom owned by that key and holds
 the other components fixed. This lets a term curve share a SOFR base while fitting

@@ -56,9 +56,10 @@ For quote risk across a book see [RiskTemplate](risk_and_engine_design.md).
 ## Calibration
 
 The [helper](../packages/finance/src/quant_toolkit/finance/pricing/calibration/instruments.py)
-converts the quoted price to a decimal futures rate. Its `implied` method reads the curve
-forward. The residual subtracts the futures rate adjusted for convexity. Pass the adjustment
-explicitly when building a helper. The contract used for pricing and the helper are independent.
+converts the quoted price to a decimal futures rate. Calibration and template risk both
+compare the curve forward plus the helper’s convexity adjustment with that rate.
+Pass the adjustment explicitly when building a helper. The contract used for pricing
+and the helper are independent.
 
 ```python
 from quant_toolkit.finance.pricing.calibration import futures_helper
@@ -67,9 +68,15 @@ helper = futures_helper(
     price=96.0, contract="SR3", month="Z26", as_of=as_of, convexity=0.0001,
 )
 np.testing.assert_allclose(helper.quote.value, 0.04)
-np.testing.assert_allclose(helper.residual(market), helper.implied(market) - 0.0399)
+np.testing.assert_allclose(helper.residual(market), helper.implied(market) - 0.04)
 ```
 
-The helper accepts a decimal adjustment or a callable taking the trial market. The default
-is zero. Model-derived adjustments such as Ho-Lee or Hull-White remain open work. For a
-mixed strip, check pillar dates for collisions before calibration.
+The default adjustment is zero. A decimal adjustment stays fixed during the solve.
+A callable receives each trial market. For callable adjustments the quote Jacobian
+adds central differences on the futures program’s curve blocks to the forward adjoint.
+Keep any additional model inputs fixed during these bumps.
+
+For a future Hull–White model, match the settlement rule of each contract. SR3 compounds
+daily fixings in arrears. Test a partially realized quarter with known fixings held fixed
+and a shrinking projection window. SR1 averages daily rates over the month.
+The calibration code leaves model selection and parameter fitting to the caller.

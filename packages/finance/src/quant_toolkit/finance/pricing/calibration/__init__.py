@@ -27,6 +27,7 @@ from quant_toolkit.finance.pricing.calibration.instruments import (
 )
 from quant_toolkit.finance.pricing.calibration.calibrator import (
     CalibrationResult,
+    CalibrationRow,
     CurveCalibrator,
     CurveDefinition,
     LOCAL_INTERPOLATORS,
@@ -56,6 +57,7 @@ __all__ = [
     # calibrator
     "CurveDefinition",
     "CalibrationResult",
+    "CalibrationRow",
     "CurveCalibrator",
     "LOCAL_INTERPOLATORS",
 ]
