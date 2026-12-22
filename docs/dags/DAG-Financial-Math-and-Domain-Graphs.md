@@ -1,8 +1,6 @@
 # DAG implementation | Financial math and domain graphs
 
-**Companion to DAG Implementation V2 · Proposed changes against [main at 8b780ee](https://github.com/rudetastic13/quant-toolkit/tree/8b780ee)**
-
-The working branch implements [Graph, Run and View](../../packages/common/src/quant_toolkit/common/graph.py) and both common decorators. The finance-specific `PricingGraph`, `@pricing.measure` and domain builders remain proposals.
+[Graph, Run and View](../../packages/common/src/quant_toolkit/common/graph.py) provide the shared executor. The [leg pricing graphs](../../packages/finance/src/quant_toolkit/finance/pricing/graphs/legs.py) use it today. Curve and schedule builders below are proposals.
 
 ## Item 1 — Make financial calculations read like ordinary Python
 
@@ -36,9 +34,9 @@ The function name supplies the output key. Required parameter names supply the o
 |---|---|
 | `@graph.compute` | An ordinary function with named inputs, including a function defined outside finance |
 | `@graph.node(key, *needs)` | Tuple keys, generated graph structure, explicit names or scenario forks |
-| `@pricing.measure(...)` | A public output with a description, unit and result shape, discoverable in Python and Excel |
+| `graph.measure(fn, unit=..., axis=...)` | A requestable output on a finance `PricingGraph` with a unit and leading result axis |
 
-The first two belong in common. The third belongs in finance. A public measure can also be a prerequisite of another measure. Only public measures appear in the worksheet catalog.
+The first two belong in common. The third belongs in finance. A public measure can also be a prerequisite of another measure. Internal computations stay out of the request catalog.
 
 ### Registration contract
 
@@ -83,43 +81,43 @@ A change in a bound value can invalidate a result without requiring a new graph.
 
 ### 2A. Pricing — explicit formulas and public measures
 
-Start with the [leg program](https://github.com/rudetastic13/quant-toolkit/blob/8b780ee/packages/finance/src/quant_toolkit/finance/pricing/pricers/base.py). Extract the existing signed fixed-coupon aggregate into a pure helper that returns named arrays. Exclude principal exchanges. Keep the distinction between unsigned annuity and signed coupon PV01.
+Users request measures together through the existing pricing API. Compiled programs reuse their geometry across calls.
 
 ```python
-pricing = PricingGraph()
-pricing.input("program")
-pricing.input("market")
+from quant_toolkit.finance.instruments.priceable import compile_instruments
 
-@pricing.compute
-def kernel(program, market):
-    return program.reprice(market)
+program = compile_instruments(swaps)
+names = ["pv", "leg_pvs", "annuity", "pv01", "par_coupon"]
+result = program.price(market, names)
+columns = result.as_dict(names)
+```
 
-@pricing.compute
-def fixed_coupons(program, kernel):
-    return fixed_coupon_aggregates(program.inputs, kernel)
+### Adding a measure
 
-@pricing.measure(unit="currency", axis="instrument")
-def pv(kernel):
-    return kernel.instrument_pv
+Write an ordinary batch function in [calculators/legs.py](../../packages/finance/src/quant_toolkit/finance/pricing/calculators/legs.py). Its required parameter names identify its inputs. For example, this optional measure gives the parallel coupon move in basis points that would bring a fixed-balance position to par.
 
-@pricing.measure(unit="currency", axis="instrument")
-def annuity(fixed_coupons):
-    return abs(fixed_coupons.signed_annuity)
+```python
+def bp_to_par(pv, pv01):
+    return np.divide(-pv, pv01, out=np.full_like(pv, np.nan), where=pv01 != 0)
+```
 
-@pricing.measure(unit="currency_per_bp", axis="instrument")
-def pv01(fixed_coupons):
-    return fixed_coupons.signed_annuity * 1e-4
+Register it in [build_leg_graph](../../packages/finance/src/quant_toolkit/finance/pricing/graphs/legs.py) before freezing with `graph.measure(legs.bp_to_par, unit="bp")`. Both providers then offer the measure through `program.price`. The axis defaults to `"instrument"`. Use `graph.compute(fn)` for an internal calculation. Test the formula directly and check it against a reprice.
 
-pricing.freeze()
-program = LegPricer().compile(swaps)
-run = Run(pricing.graph, {"program": program, "market": market})
+### Inspecting a run
+
+```python
+from quant_toolkit.common.graph import Run
+from quant_toolkit.finance.pricing.graphs import LEG_GRAPH
+
+run = Run(LEG_GRAPH, {"program": program, "market": market, "backend": None})
 first = run.get("pv", "annuity")
+assert run.pending("pv01") == ("pv01",)
 second = run.get("pv01")
 ```
 
-The first request runs the pricing kernel and aggregate once. The second only scales a cached array. This minimal example treats the market as one input. Split projections, discounting, fixings and volatility only where the backend can actually reuse the results.
+The same run shares the kernel result and coupon aggregate. Each `price` call gets fresh market results. PV-only calls use the two calculator functions directly. For a combined Numba risk request, the adjoint graph takes PV from the gradient pass. An explicit NumPy price keeps its own forward pass.
 
-For a compatible PV plus DV01 request, install a provider that extracts the primal from the adjoint result before freezing the graph. Preserve explicit backend choices. Keep the existing `Priceable` entry point and result adapters. Have Excel request all measures together and restore the caller's column order afterward.
+A fork with a new market reuses the coupon geometry and recomputes the kernel. Treat shared values as immutable. The market is still a single input, so a change to an unrelated curve also triggers repricing.
 
 ### 2B. Curves — infer the graph from the quote helpers
 

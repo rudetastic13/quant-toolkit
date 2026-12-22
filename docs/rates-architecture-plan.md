@@ -367,44 +367,13 @@ The graph schedules whole calculations. Numerical differentiation and solver ite
 
 ### 9.1 First request — five measures from one pass
 
-Build a finance-specific `PricingGraph` around `Graph`. Keep a registry of public names, units and axes alongside the internal nodes. Reuse the existing [request protocol](../packages/finance/src/quant_toolkit/finance/pricing/pricers/protocol.py). The first pilot can use the current program and a single market input. Split market inputs before testing selective scenario reuse.
+The [leg pricing graphs](../packages/finance/src/quant_toolkit/finance/pricing/graphs/legs.py) register ordinary [calculators](../packages/finance/src/quant_toolkit/finance/pricing/calculators/legs.py) with the shared graph engine. [Adding a measure](dags/DAG-Financial-Math-and-Domain-Graphs.md#adding-a-measure) covers registration and units. The existing [request protocol](../packages/finance/src/quant_toolkit/finance/pricing/pricers/protocol.py) remains the user interface.
 
 ```python
-# Calculator module. The kernel returns arrays for the whole batch.
-def kernel(program, market):
-    return program.reprice(market)
-
-def fixed_coupons(program, kernel):
-    return fixed_coupon_aggregates(program.inputs, kernel)
-
-def pv(kernel):
-    return kernel.instrument_pv
-
-def leg_pvs(kernel):
-    return kernel.leg_pv
-
-def annuity(fixed_coupons):
-    return abs(fixed_coupons.signed_annuity)
-
-def pv01(fixed_coupons):
-    return 1e-4 * fixed_coupons.signed_annuity
-
-def par_coupon(pv, fixed_coupons):
-    return divide_or_nan(fixed_coupons.coupon_pv - pv, fixed_coupons.signed_annuity)
-
-# Graph builder. Register ordinary functions once, outside the request path.
-graph = Graph()
-graph.input("program")
-graph.input("market")
-for fn in (kernel, fixed_coupons, pv, leg_pvs, annuity, pv01, par_coupon):
-    graph.compute(fn)
-graph.freeze()
-
-run = Run(graph, {"program": program, "market": market})
-values = run.get("pv", "leg_pvs", "annuity", "pv01", "par_coupon")
+result = program.price(market, ["pv", "leg_pvs", "annuity", "pv01", "par_coupon"])
 ```
 
-Extract the [existing aggregate](../packages/finance/src/quant_toolkit/finance/pricing/pricers/base.py) into `fixed_coupon_aggregates`. Select fixed coupon rows, excluding principal. Sum signed notional × year fraction × discount factor by instrument for `signed_annuity`. Sum the PV of those same rows for `coupon_pv`. Keep principal in total instrument PV when solving the par rate. A zero denominator gives an undefined par coupon (`NaN`). These formulas hold balances fixed. A coupon change that resizes payments requires a separate solve.
+The compiled program prepares fixed coupon rows, instrument indices and signed accrual weights on first use. Each run discounts those weights and sums the PV of the same rows once per batch. Principal exchanges enter total PV and are excluded from the coupon aggregate. A zero denominator gives an undefined par coupon (`NaN`). These formulas hold balances fixed. A coupon change that resizes payments requires a separate solve.
 
 **PV01** shifts the fixed coupon up one basis point. **DV01** moves the selected zero-rate pillars up one basis point. Both are signed currency amounts. The [coupon measure tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_coupon_measures.py) check the coupon bump and zero PV at par.
 

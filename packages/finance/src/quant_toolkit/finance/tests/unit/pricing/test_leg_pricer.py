@@ -49,6 +49,7 @@ def test_editing_cashflow_report_preserves_compiled_inputs_and_repricing(backend
     assert report.is_principal is not None
 
     report.pay_dates[0] += np.timedelta64(1, "D")
+    report.leg[0] = 42
     report.notional[0] = 0.0
     report.period_frac[0] = 1.0
     report.sign[0] *= -1
@@ -56,6 +57,7 @@ def test_editing_cashflow_report_preserves_compiled_inputs_and_repricing(backend
 
     second = program.price(market, ["pv"])
     assert second.cashflows is None
+    np.testing.assert_array_equal(program.price(market).cashflows.leg, [0, 0, 0])
     np.testing.assert_array_equal(second.instrument_pv, first.instrument_pv)
     for name, expected in original.items():
         np.testing.assert_array_equal(getattr(program.inputs, name), expected, err_msg=name)
