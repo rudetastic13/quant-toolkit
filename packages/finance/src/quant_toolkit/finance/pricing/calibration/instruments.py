@@ -156,11 +156,12 @@ class _SwapQuote:
         return last
 
     @cached_property
-    def _program(self) -> PricingProgram:
-        return _swap_program([self])
+    def program(self) -> PricingProgram:
+        """Cached pricing program for this swap quote."""
+        return compile_swap_quotes([self])
 
 
-def _swap_program(helpers: Sequence[_SwapQuote]) -> PricingProgram:
+def compile_swap_quotes(helpers: Sequence[_SwapQuote]) -> PricingProgram:
     """Compile both swap types in row order without regenerating schedules."""
     legs, spread_legs = [], []
     for i, helper in enumerate(helpers):
@@ -177,17 +178,17 @@ class SwapHelper(_SwapQuote):
     swap: FixedFloatSwap
     quote: Quote
     curve: str
-    _fixed_idx: tuple[int, ...] = field(init=False, repr=False)
-    _float_idx: tuple[int, ...] = field(init=False, repr=False)
+    fixed_indices: tuple[int, ...] = field(init=False, repr=False)
+    floating_indices: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._fixed_idx, self._float_idx = ((0,), (1,)) if self.swap.receive_fixed else ((1,), (0,))
+        self.fixed_indices, self.floating_indices = ((0,), (1,)) if self.swap.receive_fixed else ((1,), (0,))
 
     def implied(self, market: MarketContext) -> float:
         return RateGenerator(market).par_rate_from_program(
-            self._program,
-            fixed_legs=self._fixed_idx,
-            floating_legs=self._float_idx,
+            self.program,
+            fixed_legs=self.fixed_indices,
+            floating_legs=self.floating_indices,
         )
 
     def residual(self, market: MarketContext) -> float:
@@ -203,7 +204,7 @@ class SpreadHelper(_SwapQuote):
     curve: str
 
     def implied(self, market: MarketContext) -> float:
-        return float(self._program.price(market, ["par_spread"]).get("par_spread")[0])
+        return float(self.program.price(market, ["par_spread"]).get("par_spread")[0])
 
     def residual(self, market: MarketContext) -> float:
         return self.implied(market) - self.quote.value
@@ -234,35 +235,36 @@ class FuturesHelper:
     def pillar_date(self) -> np.datetime64:
         return np.datetime64(self.future.ref_end.to_numpy(), "D")
 
-    def _convexity(self, market: MarketContext) -> float:
+    def convexity_adjustment(self, market: MarketContext) -> float:
+        """Return the adjustment to add to the forward rate, in decimal rate units."""
         if callable(self.convexity):
             return float(self.convexity(market))
         return float(self.convexity)
 
     def implied(self, market: MarketContext) -> float:
         """Decimal futures rate, including the helper's adjustment exactly once."""
-        return float(self._program.program.reprice(market).rate[0]) + self._convexity(market)
+        return float(self._program.program.reprice(market).rate[0]) + self.convexity_adjustment(market)
 
     def residual(self, market: MarketContext) -> float:
         return self.implied(market) - self.quote.value
 
-    def _add_convexity_gradient(self, market: MarketContext, key: str, gradient: np.ndarray) -> None:
-        """Differentiate a callable adjustment on one curve block by 0.01 bp central bumps."""
+    def add_convexity_gradient(self, market: MarketContext, key: str, gradient: np.ndarray) -> None:
+        """Add the adjustment sensitivity to the curve gradient in place using 0.01 bp central bumps."""
         if not callable(self.convexity):
             return
         step = 1e-6
         bump = np.zeros_like(gradient)
         for i in range(len(bump)):
             bump[i] = step
-            up = self._convexity(market.bump(key, bump))
-            down = self._convexity(market.bump(key, -bump))
+            up = self.convexity_adjustment(market.bump(key, bump))
+            down = self.convexity_adjustment(market.bump(key, -bump))
             gradient[i] += (up - down) / (2 * step)
             bump[i] = 0.0
 
     def numba_gradient(self, market: MarketContext) -> np.ndarray:
         """Forward adjoint plus the adjustment's sensitivity to the fitted curve."""
         gradient = self._program.risk(market, self.curve).rate_gradient[0]
-        self._add_convexity_gradient(market, self.curve, gradient)
+        self.add_convexity_gradient(market, self.curve, gradient)
         return gradient
 
 

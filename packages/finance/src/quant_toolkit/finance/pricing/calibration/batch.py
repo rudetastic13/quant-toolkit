@@ -16,7 +16,7 @@ from .instruments import (
     FuturesHelper,
     SpreadHelper,
     SwapHelper,
-    _swap_program,
+    compile_swap_quotes,
 )
 
 
@@ -53,7 +53,7 @@ class QuoteBatch:
             )
             for (key, day_count), group in money.items()
         ]
-        self.swaps = _swap_program([h for _, h in swaps]) if swaps else None
+        self.swaps = compile_swap_quotes([h for _, h in swaps]) if swaps else None
         if swaps:
             swap_rows = np.array([i for i, _ in swaps])
             basis = np.array([isinstance(h, SpreadHelper) for _, h in swaps])
@@ -91,7 +91,7 @@ class QuoteBatch:
         if self.futures is not None:
             values[self.future_rows] = self.futures.program.reprice(market).rate + self.adjustments
             for i, helper in self.dynamic:
-                values[i] += helper._convexity(market)
+                values[i] += helper.convexity_adjustment(market)
         values -= self.quotes
         for i, helper in self.other:
             values[i] = helper.residual(market)

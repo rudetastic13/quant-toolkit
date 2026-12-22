@@ -28,7 +28,7 @@ from quant_toolkit.finance.pricing.calibration.instruments import (
     FraHelper,
     FuturesHelper,
     SwapHelper,
-    _swap_program,
+    compile_swap_quotes,
 )
 from quant_toolkit.finance.pricing.engines.layout import ParamLayout
 from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
@@ -97,7 +97,7 @@ def template_jacobian(
     swap_numba = futures_program = None
     names: list[str] = [h.curve for h in helpers]
     if swaps:
-        inputs = _swap_program([h for _, h in swaps]).inputs
+        inputs = compile_swap_quotes([h for _, h in swaps]).inputs
         swap_numba = NumbaProgram(inputs, market)
         names += list(inputs.curve_names)
     if futures:
@@ -124,7 +124,7 @@ def template_jacobian(
         leg_pv = result.primal.leg_pv
         for i, (k, h) in enumerate(swaps):
             legs = np.nonzero(ki.leg_instrument == i)[0]
-            fixed, floating = legs[list(h._fixed_idx)], legs[list(h._float_idx)]
+            fixed, floating = legs[list(h.fixed_indices)], legs[list(h.floating_indices)]
             fixed_pv, float_pv = float(leg_pv[fixed].sum()), float(leg_pv[floating].sum())
             fixed_g, float_g = leg_gradient[fixed].sum(axis=0), leg_gradient[floating].sum(axis=0)
             row = -(float_g * fixed_pv - float_pv * fixed_g) / (fixed_pv * fixed_pv)
@@ -137,10 +137,10 @@ def template_jacobian(
         rates = futures_program.program.reprice(market).rate
         for i, (k, h) in enumerate(futures):
             _scatter(risk.rate_gradient[i], numba.layout, layout, rows[k])
-            implied[k] = float(rates[i]) + h._convexity(market)
+            implied[k] = float(rates[i]) + h.convexity_adjustment(market)
             if callable(h.convexity):
                 for key in numba.layout.blocks:
-                    h._add_convexity_gradient(market, key, rows[k, layout.block_slice(key)])
+                    h.add_convexity_gradient(market, key, rows[k, layout.block_slice(key)])
 
     for k, h in money:
         inst = getattr(h, "deposit", None) or getattr(h, "fra", None)

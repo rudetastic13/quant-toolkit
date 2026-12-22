@@ -33,7 +33,7 @@ from quant_toolkit.common.math.interpolation import Flat, Interpolator, Linear
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
-from quant_toolkit.finance.pricing.calibration._batch import QuoteBatch
+from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, QuoteKind
 from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend

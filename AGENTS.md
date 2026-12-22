@@ -76,6 +76,7 @@ Paths below are relative to the corresponding `src/quant_toolkit/` directory.
 ## Code quality and documentation
 
 - Follow existing package layout, naming, typing, and API conventions. Keep code focused, readable, and appropriately typed. Avoid needless wrappers and frameworks.
+- Reserve leading underscores for names used only within their defining class or module. Give shared modules, functions, and attributes ordinary names, even when they are omitted from package exports.
 - Use NumPy-style (numpydoc) docstrings for modules, classes, functions, and methods as applicable. Document financial formulas, assumptions, units, conventions, array shapes, and non-obvious numerical behavior where relevant.
 - Use explicit annotations and existing package aliases such as `DateType` and `FloatArray`, or NumPy's `NDArray` and `DTypeLike`. Declare public exports once in the package `__init__.py`. Keep `__all__` out of implementation modules.
 - Follow Ruff's Python 3.12 target, 120-column width, four-space indentation, and double quotes. Run `ruff check .` and `ruff format --check .` before completion. Discovery covers `packages/**/*.py`. Pass changed Python files outside that tree explicitly. Limit formatting edits to the task.

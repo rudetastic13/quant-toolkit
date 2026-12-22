@@ -95,7 +95,7 @@ class TestCurveCalibrator(UnitTest):
         self.assertIn("Residual (bp)", result.report())
 
     def test_mixed_batch_matches_scalar_residuals_across_markets(self):
-        from quant_toolkit.finance.pricing.calibration._batch import QuoteBatch
+        from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 
         market = MarketContext(
             self.as_of, {CURVE: self.true, "USD.STDCSA": self.true, "USD.FEDFUND.1D": self.true + 0.001}

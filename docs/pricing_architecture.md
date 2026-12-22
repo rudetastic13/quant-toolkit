@@ -520,11 +520,10 @@ krd.total                           # [-46,296.63, 20,760.53]  == DV01 (key-rate
 
 ### 9.6 Par swap rates from a calibrated curve
 
-Par rates come straight out of `SwapHelper.implied` — the same path the calibrator uses
-internally. It compiles the swap once, reprices against the market, then **iterates the
-swap's legs** (`for leg in swap`) to classify fixed vs floating by `coupon_type`, and
-returns `-(Σ float_pv) / (Σ fixed_pv)`.  No positional assumption; a non-standard leg
-structure (step-up fixed, multi-index basis) is handled by the same iterator.
+`SwapHelper.implied` returns `-floating_pv / fixed_pv` using signed leg PVs and a
+unit fixed coupon. The helper sets `fixed_indices` and `floating_indices` from
+`receive_fixed` at construction. It caches its pricing program for repeated calls.
+Calibration and risk use `compile_swap_quotes` to price a strip in one program.
 
 ```python
 from quant_toolkit.finance.pricing.calibration import swap_helper
@@ -540,11 +539,6 @@ par_10y = swap_helper(rate=0.0, tenor="10Y", as_of=as_of).implied(market)  # ~0.
 tenors = ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y"]
 par_curve = {t: swap_helper(rate=0.0, tenor=t, as_of=as_of).implied(market) for t in tenors}
 ```
-
-The leg iterator is what the calibration section (§8) calls out: *"read par off the leg
-PVs by iterating the instrument's legs (fixed vs floating), never by positional index."*
-`SwapHelper.__post_init__` builds `_fixed_idx` / `_float_idx` by walking the iterator
-once; `implied` sums `leg_pv` through those index tuples on every reprice.
 
 ### 9.7 Risk to the template quotes
 
