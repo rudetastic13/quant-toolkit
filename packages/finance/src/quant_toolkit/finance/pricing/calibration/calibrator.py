@@ -18,8 +18,8 @@ Two cases, one loop:
   bootstrap (OIS, then the 1M basis, then 6M over 1M) is this loop run three times.
   :meth:`CurveDefinition.flat_on_pillars` builds the spread atom on the instruments' pillars.
 
-Helpers reference a single curve name (their forecast curve); nothing is discounted
-implicitly.  Historical fixings for the target key are read from the market, where they live.
+Each helper names its calibration target separately from the curves used for
+projection and discounting. Historical fixings are read from the market.
 """
 
 from __future__ import annotations
@@ -33,7 +33,8 @@ from quant_toolkit.common.math.interpolation import Flat, Interpolator, Linear
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
-from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument
+from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
+from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, QuoteKind
 from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend
 
@@ -120,7 +121,7 @@ class CurveDefinition:
         market["USD.SOFR.1D"] + definition.flat_on_pillars(market, helpers)`` registers a spread
         atom the calibrator can then solve.
         """
-        pillars = _pillars(instruments, market.origin)
+        pillars = _pillars(sorted(instruments, key=lambda h: h.pillar_date), market.origin)
         x = np.concatenate([[0.0], dates_to_x(market.origin, pillars)])
         dfs = np.exp(-float(rate) * x / 365.0)
         dfs[0] = 1.0
@@ -135,14 +136,31 @@ class CurveDefinition:
 
 
 def _pillars(instruments: Sequence[CalibrationInstrument], origin: np.datetime64) -> DateArray:
-    """Sorted pillar dates, one per instrument, all after ``origin``."""
-    helpers = sorted(instruments, key=lambda h: h.pillar_date)
-    pillars = np.array([h.pillar_date for h in helpers], dtype="datetime64[D]")
+    """Check the ordered strip has one distinct live pillar per instrument."""
+    pillars = np.array([h.pillar_date for h in instruments], dtype="datetime64[D]")
     if np.any(pillars[1:] <= pillars[:-1]):
         raise ValueError("calibration instruments must have strictly increasing pillar dates (one node per instrument)")
     if pillars.size and pillars[0] <= origin:
         raise ValueError(f"all pillar dates must be after the curve origin {origin}")
     return pillars
+
+
+@dataclass(frozen=True)
+class CalibrationRow:
+    """One fitted quote, in decimal rates, in the same order as the Jacobian rows."""
+
+    instrument: str
+    pillar_date: np.datetime64
+    kind: QuoteKind
+    quote: float
+    implied: float
+    projection_keys: tuple[str, ...]
+    discount_keys: tuple[str, ...]
+
+    @property
+    def residual_bp(self) -> float:
+        """Model minus market, in basis points."""
+        return (self.implied - self.quote) * 1e4
 
 
 @dataclass
@@ -152,8 +170,8 @@ class CalibrationResult:
     ``zero_curve`` is the solved atom: the whole curve for a new key, the spread (the owned
     atom) for a registered basis key.  ``market`` is the input market with it in place, frozen;
     nothing in the input was mutated.  ``jacobian`` (only with ``calibrate(..., jacobian=True)``)
-    is the exact ``J_ij = ∂impliedᵢ/∂zⱼ`` at the solution over the solved parameters, from the
-    Numba analytic adjoint by default (JAX remains an explicit oracle for log-linear atoms): the
+    is the ``J_ij = ∂impliedᵢ/∂zⱼ`` at the solution over the solved parameters, from the
+    Numba adjoint plus central bumps for callable futures adjustments. This provides the
     change-of-variables from pillar risk to market-quote risk, ``(∂V/∂z) · J⁻¹`` (see
     ``quant_toolkit.finance.pricing.risk``).
     """
@@ -165,6 +183,37 @@ class CalibrationResult:
     residuals: FloatArray
     market: MarketContext
     jacobian: FloatArray | None = None
+    target: str = ""
+    solver: str = ""
+    rows: tuple[CalibrationRow, ...] = ()
+
+    @property
+    def dependencies(self) -> tuple[str, ...]:
+        """Upstream parameter owners, excluding the fitted block and its aliases."""
+        owners = self.market.leaf_owner()
+        keys = {key for row in self.rows for key in (*row.projection_keys, *row.discount_keys)}
+        blocks = {owners[id(leaf.curve)] for key in keys for leaf in self.market[key].zero_curve.leaves()}
+        return tuple(sorted(blocks - {self.target}))
+
+    def report(self) -> str:
+        """Render the fitted strip for a console. Use ``rows`` for structured access."""
+        discounts = sorted({key for row in self.rows for key in row.discount_keys})
+        projections = sorted({key for row in self.rows for key in row.projection_keys})
+        lines = [
+            f"Target: {self.target}",
+            f"Projection: {', '.join(projections) or '-'}",
+            f"Discounting: {', '.join(discounts) or '-'}",
+            f"Dependencies: {', '.join(self.dependencies) or '-'}",
+            f"Solver: {self.solver}    Converged: {self.solver_result.converged}",
+            "",
+            "Pillar      Instrument    Measure          Market      Implied   Residual (bp)",
+        ]
+        for row in self.rows:
+            lines.append(
+                f"{row.pillar_date}  {row.instrument:<12}  {row.kind.name:<12}"
+                f"{row.quote:12.8f} {row.implied:12.8f} {row.residual_bp:15.6g}"
+            )
+        return "\n".join(lines)
 
 
 @dataclass
@@ -194,14 +243,27 @@ class CurveCalibrator:
         if not helpers:
             raise ValueError("CurveCalibrator requires at least one instrument")
         key = self.target.key
+        supplied = {key}
+        if key not in market:
+            supplied.update(self.target.discount_keys)
         for h in helpers:
             if h.curve != key:
                 raise ValueError(f"instrument targets curve '{h.curve}' but the calibration target is '{key}'")
+
+            projections = getattr(h, "projection_keys", ())
+            discounts = getattr(h, "discount_keys", ())
+            if (projections or discounts) and key not in projections + discounts:
+                raise ValueError(f"{type(h).__name__} does not read target '{key}' for projection or discounting")
+            for role, keys in (("projection", projections), ("discount", discounts)):
+                for name in keys:
+                    if name not in supplied and name not in market:
+                        raise KeyError(f"{type(h).__name__} fitting '{key}' requires {role} curve '{name}'")
 
         helpers.sort(key=lambda h: h.pillar_date)
         origin = market.origin
         pillars = _pillars(helpers, origin)
         x_pillars = dates_to_x(origin, pillars)
+        batch = QuoteBatch(helpers)
 
         if key in market:
             atoms = market.owned(key)
@@ -220,18 +282,18 @@ class CurveCalibrator:
             scheme_label = f"{scheme[1]!r} in {scheme[0].name} space"
             x0 = template.params
 
-            def bind(curve: ZeroCurve) -> MarketContext:
-                return market.with_params(key, curve.params)
+            def bind(z: FloatArray) -> MarketContext:
+                return market.with_params(key, z)
         else:
             x_nodes = np.concatenate([[0.0], x_pillars])
             t = x_pillars / 365.0
-            x0 = np.array([h.quote.value for h in helpers], dtype=np.float64)
+            x0 = batch.quotes.copy()
             template = self.target.zero_curve(x_nodes, np.concatenate([[1.0], np.exp(-x0 * t)]))
             scheme = self.target.scheme
             scheme_label = self.target.scheme_label
 
-            def bind(curve: ZeroCurve) -> MarketContext:
-                return self.target.bind(market, curve)
+            def bind(z: FloatArray) -> MarketContext:
+                return self.target.bind(market, template.with_params(z))
 
         if self.solver.requires_local_interpolation and not _is_local(scheme):
             local = ", ".join(i.name for i in LOCAL_INTERPOLATORS)
@@ -247,16 +309,31 @@ class CurveCalibrator:
             )
 
         def residual_fn(z: FloatArray) -> FloatArray:
-            trial = bind(template.with_params(z))
-            return np.array([h.residual(trial) for h in helpers], dtype=np.float64)
+            return batch.residuals(bind(z))
 
         sr = self.solver.solve(residual_fn, x0)
         if not sr.converged:
             raise RuntimeError(f"calibration did not converge: max|residual|={sr.max_abs_residual:.3e} ({sr.message})")
 
-        out = bind(template.with_params(sr.x))
+        out = bind(sr.x)
         curve = out.owned(key)[0]  # the solved atom as the market holds it
-        residuals = np.array([h.residual(out) for h in helpers], dtype=np.float64)
+        residuals = batch.residuals(out)
+        implied = batch.quotes + residuals
+        for i, helper in batch.other:
+            # An extension may scale its residual independently of its quoted value.
+            implied[i] = helper.implied(out)
+        rows = tuple(
+            CalibrationRow(
+                instrument=type(h).__name__.removesuffix("Helper"),
+                pillar_date=date,
+                kind=h.quote.kind,
+                quote=float(quote),
+                implied=float(value),
+                projection_keys=getattr(h, "projection_keys", ()),
+                discount_keys=getattr(h, "discount_keys", ()),
+            )
+            for h, date, quote, value in zip(helpers, pillars, batch.quotes, implied, strict=True)
+        )
 
         jac = None
         if jacobian:
@@ -276,4 +353,7 @@ class CurveCalibrator:
             residuals=residuals,
             market=out,
             jacobian=jac,
+            target=key,
+            solver=type(self.solver).__name__,
+            rows=rows,
         )

@@ -118,6 +118,43 @@ class TestRiskTemplate(UnitTest):
         np.testing.assert_allclose(bound.quote_risk(hedged).values, 0.0, atol=1e-6 * np.abs(risk.values).max())
         np.testing.assert_allclose(hedged_pillar, risk.unexplained, rtol=1e-6, atol=1e-6 * np.abs(hedged_pillar).max())
 
+    def test_convexity_adjusted_quote_matches_calibration_and_template(self):
+        helpers = [
+            deposit_helper(rate=0.04, tenor="3M", as_of=AS_OF),
+            futures_helper(price=96, contract="SR3", month="Z26", as_of=AS_OF, convexity=0.0002),
+        ]
+        definition = CurveDefinition(SOFR, discount_keys=(STDCSA,))
+        fit = CurveCalibrator(helpers, GlobalSolver(), definition).calibrate(MarketContext(AS_OF), jacobian=True)
+        bound = RiskTemplate(helpers, limits=TemplateLimits(max_abs_residual=1e-10)).bind(fit.market)
+        self.assertAlmostEqual(helpers[1].future(fit.market).forward_rate[0], 0.0398, places=10)
+        self.assertAlmostEqual(helpers[1].implied(fit.market), 0.04, places=10)
+        self.assertAlmostEqual(fit.rows[1].implied, 0.04, places=10)
+        np.testing.assert_allclose(bound.diagnostics.residuals, fit.residuals, atol=1e-12)
+        np.testing.assert_allclose(bound.jacobian, fit.jacobian, atol=1e-12)
+
+    def test_callable_convexity_is_revalued_in_the_solve_and_jacobian(self):
+        future = futures_helper(
+            price=96,
+            contract="SR3",
+            month="Z26",
+            as_of=AS_OF,
+            convexity=lambda market: 0.01 * market[SOFR].zero_curve.params[0],
+        )
+        helpers = [deposit_helper(rate=0.04, tenor="3M", as_of=AS_OF), future]
+        definition = CurveDefinition(SOFR, discount_keys=(STDCSA,))
+        fit = CurveCalibrator(helpers, GlobalSolver(), definition).calibrate(MarketContext(AS_OF), jacobian=True)
+        self.assertAlmostEqual(future.implied(fit.market), 0.04, places=10)
+        step = np.array([1e-5, 0.0])
+        up = future.implied(fit.market.bump(SOFR, step))
+        down = future.implied(fit.market.bump(SOFR, -step))
+        self.assertAlmostEqual(fit.jacobian[1, 0], (up - down) / (2 * step[0]), delta=1e-8)
+        np.testing.assert_allclose(future.numba_gradient(fit.market), fit.jacobian[1], atol=1e-12, rtol=0)
+        bound = RiskTemplate(helpers).bind(fit.market)
+        # A pure one-bp deposit move leaves the adjusted futures quote unchanged.
+        np.testing.assert_allclose(
+            bound.unit_risk[1] @ bound.transfer * 1e-4, [0.0, -future.future.point_value], atol=1e-10, rtol=0
+        )
+
     # 4
     def test_futures_strip_shows_as_swap_risk(self):
         base_helpers = (

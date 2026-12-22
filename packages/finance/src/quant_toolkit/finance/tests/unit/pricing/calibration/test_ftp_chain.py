@@ -89,12 +89,30 @@ class TestFtpChain(UnitTest):
         np.testing.assert_allclose(ftp.zero_curve.params, CREDIT, atol=1e-9)
         self.assertLess(np.abs(ftp.residuals).max(), 1e-10)
 
+        self.assertEqual(ust.dependencies, (SOFR,))
+        self.assertEqual(ftp.dependencies, (SOFR, UST))
+        self.assertEqual(ftp.rows[0].projection_keys, (FTP, UST))
+        self.assertEqual(ftp.rows[0].discount_keys, (STDCSA,))
         final = ftp.market
         self.assertIs(final[FTP].zero_curve["base"], final[UST].zero_curve)  # FTP is still built on the UST object
         self.assertIs(final[UST].zero_curve["base"], final[SOFR].zero_curve)  # ... which is still built on SOFR
         self.assertIs(final[STDCSA].zero_curve, final[SOFR].zero_curve)
         for h in self.ust_quotes:
             self.assertAlmostEqual(h.implied(final), h.quote.value, places=10)
+
+    def test_fit_pay_index_without_reversing_the_market_quote(self):
+        helpers = [
+            spread_helper(spread=0, tenor=t, as_of=self.as_of, rate_index=SOFR, over=UST, target=UST)
+            for t in TENORS
+        ]
+        for h in helpers:
+            h.quote = Quote(h.implied(self.truth), QuoteKind.ParSpread)
+        base = MarketContext(self.as_of, {SOFR: self.sofr, STDCSA: self.sofr})
+        result = CurveCalibrator(helpers, GlobalSolver(), CurveDefinition(UST)).calibrate(base)
+        self.assertEqual(result.rows[0].projection_keys, (SOFR, UST))
+        self.assertLess(result.rows[0].quote, 0.0)
+        self.assertEqual(result.dependencies, (SOFR,))
+        np.testing.assert_allclose(result.residuals, 0, atol=1e-10)
 
     def test_bumps_follow_the_chain(self):
         at = np.array([1825.0])

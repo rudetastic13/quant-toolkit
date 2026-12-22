@@ -11,6 +11,7 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
+from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve, ZeroCurve
 from quant_toolkit.finance.pricing.types import Backend
@@ -22,6 +23,8 @@ from quant_toolkit.finance.pricing.calibration import (
     Quote,
     deposit_helper,
     fra_helper,
+    futures_helper,
+    spread_helper,
     swap_helper,
 )
 
@@ -78,6 +81,76 @@ class TestCurveCalibrator(UnitTest):
     def test_residuals_are_zero(self):
         res = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base)
         self.assertLess(np.abs(res.residuals).max(), 1e-10)
+
+    def test_report_tracks_sorted_quotes_and_shared_funding(self):
+        result = CurveCalibrator(self.helpers[::-1], GlobalSolver(), self.defn).calibrate(self.base)
+        self.assertEqual(result.target, CURVE)
+        self.assertEqual(result.dependencies, ())  # STDCSA aliases the target
+        np.testing.assert_array_equal([row.pillar_date for row in result.rows], result.pillar_dates)
+        np.testing.assert_array_equal([row.quote for row in result.rows], [h.quote.value for h in self.helpers])
+        np.testing.assert_allclose([row.residual_bp for row in result.rows], 1e4 * result.residuals, atol=1e-11)
+        self.assertEqual(result.rows[0].discount_keys, ())
+        self.assertEqual(result.rows[-1].discount_keys, ("USD.STDCSA",))
+        self.assertIn("GlobalSolver", result.report())
+        self.assertIn("Residual (bp)", result.report())
+
+    def test_mixed_batch_matches_scalar_residuals_across_markets(self):
+        from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
+
+        market = MarketContext(
+            self.as_of, {CURVE: self.true, "USD.STDCSA": self.true, "USD.FEDFUND.1D": self.true + 0.001}
+        )
+        helpers = [
+            self.helpers[-1],
+            futures_helper(price=96, contract="SR3", month="Z26", as_of=self.as_of, convexity=0.0002),
+            self.helpers[0],
+            spread_helper(spread=0.001, tenor="7Y", rate_index=CURVE, over="FEDFUND", as_of=self.as_of),
+            futures_helper(
+                price=96,
+                contract="SR1",
+                month="U26",
+                as_of=self.as_of,
+                convexity=lambda trial: trial[CURVE].zero_curve.params[0] * 0.01,
+            ),
+            self.helpers[3],
+            self.helpers[-2],
+        ]
+        batch = QuoteBatch(helpers)
+        for trial in (market, market.bump(CURVE, 0.001)):
+            actual = batch.residuals(trial)
+            np.testing.assert_allclose(actual, [h.residual(trial) for h in helpers], atol=1e-14, rtol=0)
+
+    def test_partly_fixed_sr3_recovers_remaining_forward(self):
+        # March IMM to June IMM. Weekday fixings accrue through the following business day.
+        dates = np.arange("2026-03-18", "2026-06-01", dtype="datetime64[D]")
+        starts = dates[np.is_busday(dates)]
+        history = HistoricalFixings(dates=starts, values=np.full(starts.size, 0.03))
+        curve = YieldCurve.build(
+            np.array([self.origin, "2026-06-17"], dtype="datetime64[D]"),
+            np.exp(-0.045 * np.array([0, 16]) / 365),
+            key=CURVE,
+            historical_fixings=history,
+        )
+        market = MarketContext(self.as_of, {CURVE: curve, "USD.STDCSA": curve})
+        realized = np.prod(1 + 0.03 * np.diff(np.append(starts, self.origin)).astype(float) / 360)
+        projected = np.exp(0.04 * 16 / 365)
+        quote = (realized * projected - 1) * 360 / 91 + 0.0002
+        helper = futures_helper(
+            price=100 * (1 - quote), contract="SR3", month="H26", as_of=self.as_of, convexity=0.0002
+        )
+        result = CurveCalibrator([helper], GlobalSolver(), self.defn).calibrate(market)
+        self.assertAlmostEqual(result.zero_curve.params[0], 0.04, delta=1e-10)
+        self.assertAlmostEqual(helper.implied(result.market), quote, delta=1e-12)
+
+    def test_invalid_curve_roles_and_missing_quotes_fail_before_solving(self):
+        unrelated = swap_helper(rate=0.04, as_of=self.as_of, target="USD.FEDFUND.1D")
+        with self.assertRaisesRegex(ValueError, "does not read target"):
+            CurveCalibrator([unrelated], GlobalSolver(), CurveDefinition(unrelated.curve)).calibrate(self.base)
+        with self.assertRaisesRegex(KeyError, "discount.*USD.STDCSA"):
+            CurveCalibrator(self.helpers, GlobalSolver(), CurveDefinition(CURVE)).calibrate(self.base)
+        missing = deposit_helper(rate=np.nan, tenor="1M", as_of=self.as_of)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            CurveCalibrator([missing], GlobalSolver(), self.defn).calibrate(self.base)
 
     def test_global_and_bootstrap_agree(self):
         rg = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base)

@@ -410,10 +410,24 @@ target = CurveDefinition("USD.SOFR.1D", CurveInterpolator.LogLinearDF, discount_
 result = CurveCalibrator(helpers, GlobalSolver(), target).calibrate(base, jacobian=True)
 result.solver_result.converged          # True
 abs(result.residuals).max()             # ~1.9e-15  (every quote repriced)
+print(result.report())                  # target, curve reads, solver and fit by pillar
+result.rows[0].residual_bp              # implied minus market, in basis points
 ```
 
 Swap `GlobalSolver()` for `Bootstrapper()` to bootstrap pillar-by-pillar with this local scheme;
 both agree to ~1e-9.
+
+Each solver trial prices the swap and basis rows together, runs one futures strip
+and groups simple rates by curve and day count. Rows return in pillar order, matching
+`result.residuals` and the Jacobian. The report uses decimal rates for quotes and
+basis points for errors. Use `result.rows` to consume the same data in an application.
+
+The target selects the parameter block to fit. For example, a spread helper receiving
+SOFR against Fed Funds plus spread can set `target="USD.FEDFUND.1D"` to fit the paying
+index while preserving the quote sign. The helper’s `projection_keys` and `discount_keys`
+identify curve reads. `result.dependencies` lists the other parameter owners behind
+those reads. A self-funded SOFR solve therefore has no external dependency even when
+the program reads both `USD.SOFR.1D` and its funding alias `USD.STDCSA`.
 
 For a registered target, the calibrator moves the atom owned by that key and holds
 the other components fixed. This lets a term curve share a SOFR base while fitting
@@ -506,11 +520,10 @@ krd.total                           # [-46,296.63, 20,760.53]  == DV01 (key-rate
 
 ### 9.6 Par swap rates from a calibrated curve
 
-Par rates come straight out of `SwapHelper.implied` — the same path the calibrator uses
-internally. It compiles the swap once, reprices against the market, then **iterates the
-swap's legs** (`for leg in swap`) to classify fixed vs floating by `coupon_type`, and
-returns `-(Σ float_pv) / (Σ fixed_pv)`.  No positional assumption; a non-standard leg
-structure (step-up fixed, multi-index basis) is handled by the same iterator.
+`SwapHelper.implied` returns `-floating_pv / fixed_pv` using signed leg PVs and a
+unit fixed coupon. The helper sets `fixed_indices` and `floating_indices` from
+`receive_fixed` at construction. It caches its pricing program for repeated calls.
+Calibration and risk use `compile_swap_quotes` to price a strip in one program.
 
 ```python
 from quant_toolkit.finance.pricing.calibration import swap_helper
@@ -526,11 +539,6 @@ par_10y = swap_helper(rate=0.0, tenor="10Y", as_of=as_of).implied(market)  # ~0.
 tenors = ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y"]
 par_curve = {t: swap_helper(rate=0.0, tenor=t, as_of=as_of).implied(market) for t in tenors}
 ```
-
-The leg iterator is what the calibration section (§8) calls out: *"read par off the leg
-PVs by iterating the instrument's legs (fixed vs floating), never by positional index."*
-`SwapHelper.__post_init__` builds `_fixed_idx` / `_float_idx` by walking the iterator
-once; `implied` sums `leg_pv` through those index tuples on every reprice.
 
 ### 9.7 Risk to the template quotes
 

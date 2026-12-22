@@ -56,11 +56,11 @@ def _swap_fn(helper: SwapHelper, market, curve_name: str):
     helper references (e.g. the SOFR discount curve of a Fed-Funds basis helper) is held
     fixed at its already-calibrated value from ``market``.
     """
-    jp = JaxProgram(helper._program.inputs, market)
+    jp = JaxProgram(helper.program.inputs, market)
     disc0, proj0 = jp.params_from_market(market)
     curve_name = jp.block(curve_name)  # the target's parameter block (shared with its discount alias)
-    fixed_idx = jnp.asarray(helper._fixed_idx)
-    float_idx = jnp.asarray(helper._float_idx)
+    fixed_idx = jnp.asarray(helper.fixed_indices)
+    float_idx = jnp.asarray(helper.floating_indices)
 
     def implied(z):
         proj = {**proj0, curve_name: z}   # target curve projects with the trial z
