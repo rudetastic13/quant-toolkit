@@ -69,6 +69,7 @@ class KernelInputs:
 
     # -- name table ---------------------------------------------------------
     curve_names: list[str] = field(default_factory=list)
+    obs_plain_daily: np.ndarray | None = None  # (P,) daily without lookback or lockout. None keeps the full grid.
 
     @property
     def n_flows(self) -> int:

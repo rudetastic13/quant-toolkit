@@ -30,6 +30,7 @@ from numba import njit
 
 from quant_toolkit.finance.instruments.enums import MarginTreatment
 from quant_toolkit.finance.pricing.engines.layout import ParamLayout
+from quant_toolkit.finance.pricing.engines.observations import telescoped_inputs
 from quant_toolkit.finance.pricing.engines.protocol import GradientResult as NumbaAdjointResult
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 from quant_toolkit.finance.pricing.types import RateKind
@@ -295,7 +296,6 @@ class NumbaProgram:
     """
 
     def __init__(self, inputs: KernelInputs, market):
-        self.inputs = inputs
         self.curve_names = tuple(inputs.curve_names)
         if not self.curve_names:
             raise ValueError("NumbaProgram requires at least one curve")
@@ -313,7 +313,9 @@ class NumbaProgram:
         def offs(dates):
             return _f64(dates.astype(np.int64) - self._origin_ord)
 
-        ki = inputs
+        # The kernel projects ACT/360 simple forwards. Prepare before building
+        # query indices and fixing masks so both use the same observation rows.
+        self.inputs = ki = telescoped_inputs(inputs, self.origin)
         f_count = ki.n_flows
         self.period_frac = _f64(ki.period_frac)
         self.sign = _f64(ki.sign)

@@ -378,9 +378,9 @@ be retired.
 
 | Step | Deliverable | Evidence needed to proceed |
 |---|---|---|
-| 1 | Engine and gradient protocols (§4) | Existing prices and risk reconcile, including a NumPy-only installation |
+| 1 | Engine and gradient protocols (§4) | Existing prices and risk reconcile, including explicit NumPy gradients |
 | 2 | Daily compounding optimization (§6.3) in a separate PR | Compressed and full grids agree across dates and fixings. Benchmark curve-key caching independently |
-| 3 | Share lookup preparation and fixing overlays across engines | No Numba dependency for shared preparation. No regression in the existing fast path |
+| 3 | Share lookup preparation and fixing overlays across engines | Keep shared preparation independent of engine classes. No regression in the existing fast path |
 | 4 | Opt-in PyTorch engine and one end-to-end caplet | Verify cashflow gradients and put the formula, market operations and author tests in the same pilot |
 | 5 | Independent floorlet implementation and one existing product | Demonstrate the authoring benefit and compare cold start, warm latency, memory and calibration cost |
 | 6 | Decide defaults per product family | Publish budgets and results for interactive, Excel and repeated-book workloads. Update both engine design documents before changing defaults |
@@ -392,6 +392,12 @@ test checked class identity, and direct `NumbaProgram` tests still ran on Numba.
 pilot under its own backend key before claiming parity.
 
 ### 6.3 Merging daily compounding
+
+The first implementation covers daily compounded coupons with zero lookback and zero
+lockout. [Observation preparation](../packages/finance/src/quant_toolkit/finance/pricing/engines/observations.py)
+runs when preparing a NumPy or Numba engine. The compiler keeps the daily grid and marks
+plain daily schedules explicitly. A shifted schedule stays daily even if all its weights
+line up. The JAX validation path continues to use the full grid.
 
 A daily rate accrued over its own fixing window is a ratio of discount factors, so a run of ordinary days
 cancels down to its two ends:
@@ -413,10 +419,9 @@ A merge is valid only within a single compounded cashflow. Require **all** of th
    during market preparation, leaving the contractual grid intact. Rebuild when the projection
    origin, fixing eligibility or relevant geometry changes. Reuse across same-geometry bumps.
 
-**`NumpyProgram.compatible` must change for rule 4 to hold.** It always returns `True`, which is
-correct today because nothing in it depends on the market. `PricingProgram.prepare` would therefore
-keep reusing a merged grid after the valuation date moves, and each instrument caches its compiled
-program. `NumbaProgram.compatible` already compares the origin. The NumPy check must do the same.
+Both prepared engines check the market origin before reuse. NumPy also uses the full grid
+when a merged curve projects on a basis other than ACT/360. Constructing NumpyProgram
+without a market provides the full-grid reference for [parity tests](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/test_telescoping.py).
 
 In a prototype, a $1m 5Y swap was merged on its trade date and repriced 30 days later on NumPy:
 
@@ -433,7 +438,7 @@ produces fixing windows `8→9`, `9→10`, `9→10`. All three weights are `1/36
 factor repeats, so replacing the three by `DF(8) / DF(10)` drops one factor. Rule 1 prevents
 this, because the second window ends on the 10th and the third starts on the 9th.
 
-**Lookbacks and lockouts can be merged under the same rules.** Rows that do not qualify stay
+**Potential extension for lookbacks and lockouts.** The following prototype goes beyond the current implementation. Rows that do not qualify stay
 daily. For one 5Y swap on Numba, merged and full grids agreed to 1e-13 or better on coupon rates
 and on index and funding gradients:
 
@@ -451,9 +456,9 @@ A lookback without observation shift gains less, because around weekends and hol
 no longer matches the fixing window (rule 2). These were new trades. Trades in progress with a
 lookback or lockout still need the same check.
 
-Test PV, realized coupon rate, index and funding gradients, and scenario rolls across a fixing
-date. Include weekends, holidays, stubs, delayed payments, lookback with both weighting styles,
-lockout, mixed coupons and expired flows. Keep the full daily grid as an independent reference.
+The regression tests compare PV, realized coupon rate, index and funding gradients, and scenario rolls across a fixing
+date. They cover weekends, holidays, stubs, delayed payments, lookback with both weighting styles,
+lockout, mixed coupons and expired flows.
 
 Reported prototype timings in milliseconds for 1,000 swaps on Numba, full grid → merged grid:
 
@@ -627,7 +632,7 @@ committing to either representation. Start without AST rewriting or a runtime ta
 
 Numba compiles the arithmetic. We own the derivative rules. An unsupported operation must fail
 clearly during preparation. Test that a nested call cannot silently coerce a dual to a float.
-Keep the base package importable without Numba.
+Numba is a required dependency of finance. The common distribution should remain usable on its own.
 
 #### From local partials to market risk
 

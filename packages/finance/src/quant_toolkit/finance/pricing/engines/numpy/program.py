@@ -1,6 +1,6 @@
 """NumpyProgram — the reference engine: vectorised numpy over the columnar ``KernelInputs``.
 
-Reads curves through ``RateGenerator`` on every reprice (no precomputed geometry), groups flows
+Reads curves through ``RateGenerator`` on every reprice, groups flows
 by ``rate_kind``, and reduces with ``reduceat``.  It is the correctness reference the faster
 engines are held to. It has no native gradient. Automatic risk uses the Numba adjoint,
 and explicitly selecting NumPy for gradients uses central differences.
@@ -9,28 +9,38 @@ from __future__ import annotations
 
 import numpy as np
 
+from quant_toolkit.finance.dates import DayCountMethod
 from quant_toolkit.finance.instruments.enums import MarginTreatment
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
 from quant_toolkit.finance.pricing.engines.numpy.dcf import dcf
 from quant_toolkit.finance.pricing.engines.numpy.rates import averaged, compounded
+from quant_toolkit.finance.pricing.engines.observations import telescoped_inputs
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 from quant_toolkit.finance.pricing.kernels.shaping import prep_obs, shape_float, shape_period
 from quant_toolkit.finance.pricing.types import RateKind
 
 
 class NumpyProgram:
-    """Compiled inputs repriced by the numpy engine; stateless beyond the inputs."""
+    """Prepare against a market or omit it to price the original daily grid."""
 
     def __init__(self, inputs: KernelInputs, market=None):
-        self.inputs = inputs
+        self._full_inputs = inputs
+        self.origin = market.origin if market is not None else None
+        self.inputs = inputs if market is None else telescoped_inputs(inputs, self.origin)
+        self._merged_curves: set[int] = set()
+        if self.inputs is not inputs:
+            counts = np.diff(np.append(inputs.obs_offsets, inputs.obs_w.size))
+            reduced = np.diff(np.append(self.inputs.obs_offsets, self.inputs.obs_w.size))
+            self._merged_curves = set(inputs.obs_proj_curve[reduced < counts])
 
     def compatible(self, market) -> bool:
-        """Always: nothing is prepared against the market's geometry."""
-        return True
+        """Rolling the origin changes which observations are realized."""
+        return self.origin is None or self.origin == market.origin
 
     def reprice(self, market) -> KernelResult:
-        """Reprice the compiled portfolio against a market (the per-scenario hot path)."""
-        ki = self.inputs
+        """Reprice against the current curve parameters and historical fixings."""
+        # Direct callers may roll without going through PricingProgram.prepare.
+        ki = self.inputs if self.compatible(market) else self._full_inputs
         F = ki.n_flows
         rate = np.zeros(F, dtype=np.float64)
         rate_generator = RateGenerator(market)
@@ -39,6 +49,12 @@ class NumpyProgram:
         df = np.zeros(F, dtype=np.float64)
         for ci, name in enumerate(ki.curve_names):
             curve = market[name]
+            # RateGenerator takes the projection basis from the current family.
+            # Only the observation columns differ between these two views.
+            if ci in self._merged_curves and (
+                curve.family is None or curve.family.day_count_method != DayCountMethod.Actual360
+            ):
+                ki = self._full_inputs
             mask = (ki.discount_curve == ci) & (ki.pay_dates >= curve.origin)
             if mask.any():
                 df[mask] = curve.discount_factor(ki.pay_dates[mask])
