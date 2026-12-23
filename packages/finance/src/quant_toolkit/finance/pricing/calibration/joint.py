@@ -14,6 +14,7 @@ from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 from quant_toolkit.finance.pricing.calibration.calibrator import (
     CalibrationRow,
     CurveDefinition,
+    calibration_dependencies,
     calibration_pillars,
     calibration_rows,
     quote_matrix,
@@ -53,19 +54,6 @@ class JointCalibrationResult:
                     f"{row.quote:14.8f} {row.implied:12.8f} {row.residual_bp:15.6g}"
                 )
         return "\n".join(lines)
-
-
-def _validate_reads(market: MarketContext, helpers: Sequence[CalibrationInstrument]) -> None:
-    """Resolve aliases and composite dependencies after registering all targets."""
-    owners = market.leaf_owner()
-    reads = {key: {owners[id(leaf.curve)] for leaf in view.zero_curve.leaves()} for key, view in market.items()}
-    for helper in helpers:
-        keys = (*getattr(helper, "projection_keys", ()), *getattr(helper, "discount_keys", ()))
-        for key in keys:
-            if key not in reads:
-                raise KeyError(f"fitting '{helper.curve}' requires curve '{key}'")
-        if keys and not any(helper.curve in reads[key] for key in keys):
-            raise ValueError(f"{type(helper).__name__} does not read target '{helper.curve}'")
 
 
 @dataclass
@@ -138,7 +126,7 @@ class JointCalibrator:
                     raise ValueError(f"conflicting discount alias '{alias}' for '{key}'")
                 if alias not in base:
                     base = base.with_curve(alias, base[key].zero_curve)
-        _validate_reads(base, helpers)
+        calibration_dependencies(base, helpers)
 
         def bind(z: np.ndarray) -> MarketContext:
             return base.with_atom_params((curve, z[block]) for curve, block in blocks)

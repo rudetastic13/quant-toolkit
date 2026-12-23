@@ -127,11 +127,20 @@ Build this graph from data. A developer should not have to write a decorated fun
 2. Resolve funding aliases against the configured market. Never infer the standard funding provider from input order. Ask for an override only when the target or provider remains ambiguous.
 3. Group quotes by target. Resolve self-funding aliases before dropping trial-curve self-dependencies. Treat externally supplied curves as inputs.
 4. Collapse mutually dependent targets into one configured joint solve. If no joint solver is available, report the dependency path. Keep numerical iterations inside the solver.
-5. Register one solve node per group using explicit keys such as `("solve", group_id)`. Bind quote values separately. Publish the solved curves and diagnostics, with Jacobians available when needed.
+5. Register one solve node per group, keyed by its sorted tuple of target names. Publish the solved curves and diagnostics, with Jacobians available when needed.
+
+The [current planner](../../packages/finance/src/quant_toolkit/finance/pricing/calibration/program.py) captures the helpers and their quotes at compile time. Each calibration uses a fresh run.
 
 ```python
 program = compile_calibration(helpers, as_of=as_of)
 print(program.explain())
+fit = program.calibrate()
+ftp = fit.market["USD.XXX-FTP.1D"]
+```
+
+Separate quote bindings and incremental updates are planned for a later change. The following example sketches that proposed API.
+
+```python
 base = program.bind(quotes)
 ftp = base["USD.XXX-FTP.1D"]
 shocked = base.fork({("quotes", "USD.XXX-FTP.1D"): bumped_ftp_quotes})

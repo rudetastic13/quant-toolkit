@@ -456,6 +456,48 @@ the other components fixed. This lets a term curve share a SOFR base while fitti
 its own spread. The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_ftp_chain.py)
 shows a sequential solve with shared curves.
 
+#### Letting the graph choose the solve order
+
+Pass the helpers in any order. Each helper names the target it fits, and its
+projection and discount reads determine which other curves it needs.
+
+```python
+from quant_toolkit.finance.pricing.calibration import calibrate, compile_calibration
+
+fit = calibrate(helpers, as_of=as_of)
+sofr = fit.market["USD.SOFR.1D"]
+
+# Both sets of fixed-float swaps project SOFR. Only the clearing regime changes.
+cme = [
+    swap_helper(rate=rate, tenor=tenor, as_of=as_of, rate_index="USD.SOFR.1D",
+                funding_id="CME", target="USD.CME")
+    for tenor, rate in [("3Y", 0.04101), ("5Y", 0.04051)]
+]
+plan = compile_calibration([*cme, *helpers], as_of=as_of)
+print(plan.explain())
+fit = plan.calibrate(jacobian=True)
+print(fit.results["USD.CME"].report())
+```
+
+The plan solves SOFR first and then fits the CME discount curve. To fit a
+spread over SOFR instead, pass a `market` containing the SOFR curve and a
+`USD.CME` composite built from that curve plus a spread on the CME pillars.
+The market supplies the valuation date and any external curves, fixings and aliases.
+The input market stays unchanged.
+
+Use `targets=[CurveDefinition(...)]` to override interpolation on new curves
+or declare funding aliases. When a helper reads `USD.STDCSA` and no provider is
+configured, the planner uses `USD.SOFR.1D` if available. Other missing curve reads
+fail during planning. For custom helpers, declare `projection_keys` and
+`discount_keys`. Helpers without curve reads and callable futures convexity
+adjustments conservatively depend on all other targets.
+
+Each mutually dependent group runs one joint solve. Its targets share the same
+entry in `fit.results` and the same diagnostics in `fit.diagnostics`. Jacobians
+cover the parameters fitted by that group, holding upstream fits fixed.
+Each call to `plan.calibrate()` starts a fresh run with the quotes captured at
+compilation. Recompile to change the quotes.
+
 #### Fitting coupled curves
 
 Use `JointCalibrator` when the quotes for each curve depend on the other curve.

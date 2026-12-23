@@ -13,7 +13,7 @@ Two cases, one loop:
   ``discount_keys`` entry (``USD.STDCSA`` for a SOFR OIS curve that funds its own swaps).
 * **A registered curve.**  The target key is in the market and owns exactly one atom
   (``market.owned(key)``): the calibrator solves that atom's parameters with everything else
-  held, through ``market.with_params``.  Registering ``USD.CME-TERM-SOFR.1M = USD.SOFR.1D +
+  held, through ``market.with_atom_params``.  Registering ``USD.CME-TERM-SOFR.1M = USD.SOFR.1D +
   spread`` and calibrating the 1M key solves the spread alone: the sequential basis
   bootstrap (OIS, then the 1M basis, then 6M over 1M) is this loop run three times.
   :meth:`CurveDefinition.flat_on_pillars` builds the spread atom on the instruments' pillars.
@@ -35,7 +35,7 @@ from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
 from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
-from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, QuoteKind
+from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, FuturesHelper, QuoteKind
 from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend
 
@@ -212,6 +212,29 @@ def calibration_rows(
     )
 
 
+def calibration_dependencies(market: MarketContext, helpers: Sequence[CalibrationInstrument]) -> dict[str, set[str]]:
+    """Resolve projection and discount reads to parameter owners, including composite bases."""
+    owners = market.leaf_owner()
+    reads = {key: {owners[id(leaf.curve)] for leaf in view.zero_curve.leaves()} for key, view in market.items()}
+    dependencies: dict[str, set[str]] = {}
+    for helper in helpers:
+        target = helper.curve
+        keys = (*getattr(helper, "projection_keys", ()), *getattr(helper, "discount_keys", ()))
+        needed = dependencies.setdefault(target, set())
+        for key in keys:
+            if key not in reads:
+                raise KeyError(f"fitting '{target}' requires curve '{key}'")
+            needed.update(reads[key])
+        if keys and not any(target in reads[key] for key in keys):
+            raise ValueError(f"{type(helper).__name__} does not read target '{target}'")
+        # Callbacks without a declared read set may inspect any curve, so order
+        # them after the other targets or solve together when there is a cycle.
+        if not keys or (isinstance(helper, FuturesHelper) and callable(helper.convexity)):
+            needed.update(owners.values())
+        needed.discard(target)
+    return dependencies
+
+
 def solve_quotes(
     solver: Solver,
     batch: QuoteBatch,
@@ -348,6 +371,7 @@ class CurveCalibrator:
         supplied = {key}
         if key not in market:
             supplied.update(self.target.discount_keys)
+        indirect = []
         for h in helpers:
             if h.curve != key:
                 raise ValueError(f"instrument targets curve '{h.curve}' but the calibration target is '{key}'")
@@ -355,12 +379,18 @@ class CurveCalibrator:
             projections = getattr(h, "projection_keys", ())
             discounts = getattr(h, "discount_keys", ())
             if (projections or discounts) and key not in projections + discounts:
-                raise ValueError(f"{type(h).__name__} does not read target '{key}' for projection or discounting")
+                # An alias or a composite may read the target through its owned atom.
+                if key in market:
+                    indirect.append(h)
+                elif not supplied.intersection(discounts):
+                    raise ValueError(f"{type(h).__name__} does not read target '{key}' for projection or discounting")
             for role, keys in (("projection", projections), ("discount", discounts)):
                 for name in keys:
                     if name not in supplied and name not in market:
                         raise KeyError(f"{type(h).__name__} fitting '{key}' requires {role} curve '{name}'")
 
+        if indirect:
+            calibration_dependencies(market, indirect)
         helpers.sort(key=lambda h: h.pillar_date)
         origin = market.origin
         pillars = calibration_pillars(helpers, origin)
@@ -373,7 +403,7 @@ class CurveCalibrator:
             x0 = template.params
 
             def bind(z: FloatArray) -> MarketContext:
-                return market.with_params(key, z)
+                return market.with_atom_params(((template, z),))
         else:
             scheme_label = self.target.scheme_label
             x0 = batch.quotes.copy()

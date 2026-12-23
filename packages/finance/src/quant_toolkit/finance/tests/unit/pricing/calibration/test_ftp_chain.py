@@ -18,6 +18,7 @@ from quant_toolkit.finance.pricing.calibration import (
     Quote,
     QuoteKind,
     SpreadHelper,
+    compile_calibration,
     spread_helper,
     swap_helper,
 )
@@ -100,6 +101,29 @@ class TestFtpChain(UnitTest):
         self.assertIs(final[STDCSA].zero_curve, final[SOFR].zero_curve)
         for h in self.ust_quotes:
             self.assertAlmostEqual(h.implied(final), h.quote.value, places=10)
+
+    def test_calibration_graph_resolves_nested_owners_before_solving(self):
+        sofr_quotes = [swap_helper(rate=0, tenor=t, as_of=self.as_of) for t in TENORS]
+        for helper in sofr_quotes:
+            helper.quote = Quote(helper.implied(self.truth), QuoteKind.ParRate)
+        market = MarketContext(self.as_of)
+        market[SOFR] = CurveDefinition(SOFR).flat_on_pillars(market, sofr_quotes, 0.02)
+        market[UST] = market[SOFR].zero_curve + CurveDefinition(UST).flat_on_pillars(market, self.ust_quotes)
+        market[FTP] = market[UST].zero_curve + CurveDefinition(FTP).flat_on_pillars(market, self.ftp_quotes)
+        helpers = self.ftp_quotes + self.ust_quotes + sofr_quotes
+        plan = compile_calibration(helpers, market=market)
+        self.assertEqual(plan.groups, ((SOFR,), (UST,), (FTP,)))
+        self.assertEqual(plan.dependencies[FTP], (SOFR, UST))
+        self.assertEqual(plan.explain(), compile_calibration(reversed(helpers), market=market).explain())
+        out = plan.calibrate().market
+        self.assertIs(out[STDCSA].zero_curve, out[SOFR].zero_curve)
+        self.assertIs(out[UST].zero_curve["base"], out[SOFR].zero_curve)
+        self.assertIs(out[FTP].zero_curve["base"], out[UST].zero_curve)
+        np.testing.assert_allclose(out.owned(UST)[0].params, ASW, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(out.owned(FTP)[0].params, CREDIT, atol=1e-9, rtol=0)
+        np.testing.assert_allclose([h.residual(out) for h in helpers], 0.0, atol=1e-10)
+        self.assertNotIn(STDCSA, market)
+        self.assertFalse(market.frozen)
 
     def test_joint_calibration_preserves_the_chain_with_external_funding(self):
         market = MarketContext(self.as_of, {SOFR: self.sofr, STDCSA: self.sofr})
