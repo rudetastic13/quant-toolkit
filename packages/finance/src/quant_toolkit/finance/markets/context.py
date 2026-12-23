@@ -294,12 +294,13 @@ class MarketContext(Mapping[str, YieldCurve]):
         Raises
         ------
         ValueError
-            When two keys of the same kind reach an unregistered atom at the same depth: nobody
-            can own it, so register the atom under a key of its own.
+            When distinct curves of the same kind reach an unregistered atom at the same depth.
+            Aliases of one composite share its owner, just like aliases of a standalone atom.
         """
         reach: dict[int, list[tuple[int, int, int, str]]] = {}
         atoms: dict[int, DiscountCurve] = {}
-        for index, (name, curve) in enumerate(self._curves.items()):
+        curves = self._curves
+        for index, (name, curve) in enumerate(curves.items()):
             kind = 0 if CurveKey.parse(name).is_projection else 1
             for atom, depth in _atoms(curve):
                 atoms.setdefault(id(atom), atom)
@@ -308,7 +309,7 @@ class MarketContext(Mapping[str, YieldCurve]):
         for atom_id, paths in reach.items():
             paths.sort()
             depth, kind, _, name = paths[0]
-            rivals = {p[3] for p in paths if p[0] == depth and p[1] == kind} - {name}
+            rivals = {k for d, t, _, k in paths if d == depth and t == kind and curves[k] is not curves[name]}
             if depth > 0 and rivals:
                 raise ValueError(
                     f"{atoms[atom_id]!r} is reached at the same depth by {name!r} and "
@@ -351,8 +352,13 @@ class MarketContext(Mapping[str, YieldCurve]):
         }
         return out
 
-    def _object_owner(self, obj: DiscountCurve) -> str:
-        """Among the keys registered to exactly ``obj``: a projection key first, then the first registered."""
+    def curve_owner(self, key: str | CurveKey) -> str:
+        """Resolve a curve alias to its projection key or first registered discount key.
+
+        This identifies the whole curve. A composite can also contain atoms owned
+        by other keys, which are resolved separately by leaf_owner.
+        """
+        obj = self._view(key).zero_curve
         names = [name for name, curve in self._curves.items() if curve is obj]
         for candidate in names:
             if CurveKey.parse(candidate).is_projection:
@@ -361,10 +367,14 @@ class MarketContext(Mapping[str, YieldCurve]):
 
     def _replaced(self, old: DiscountCurve, new: DiscountCurve) -> MarketContext:
         """A frozen copy with ``new`` substituted for ``old`` wherever it appears, by identity."""
-        views: dict[str, YieldCurve] = {}
-        for name, view in self._views().items():
-            curve = view.zero_curve.replace(old, new)
-            views[name] = view if curve is view.zero_curve else view.with_zero_curve(curve)
+        views = self._views()
+        memo: dict[int, DiscountCurve] = {}
+        for name, view in views.items():
+            key = id(view.zero_curve)
+            if key not in memo:
+                memo[key] = view.zero_curve.replace(old, new)
+            if memo[key] is not view.zero_curve:
+                views[name] = view.with_zero_curve(memo[key])
         return self._copy(views)
 
     def with_curve(self, key: str | YieldCurve, curve: DiscountCurve | YieldCurve | None = None) -> MarketContext:
@@ -405,7 +415,7 @@ class MarketContext(Mapping[str, YieldCurve]):
                 f"'{name}' would be redefined in terms of the curve it holds; that is an assembly step "
                 "(market[key] = ...), not a scenario"
             )
-        if self._object_owner(previous.zero_curve) == name:
+        if self.curve_owner(name) == name:
             out = self._replaced(previous.zero_curve, view.zero_curve)
             moved = out._views()
             moved[name] = view

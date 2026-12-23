@@ -160,6 +160,17 @@ class TestMarketContext(UnitTest):
         self.assertIs(market.with_curve("USD.UST", moved)[DISCOUNT].zero_curve, moved)  # the owner moved: the alias follows
         self.assertIs(market.with_curve(DISCOUNT, moved)["USD.UST"].zero_curve, ust)  # the alias rebinds alone
 
+    def test_funding_aliases_share_the_spread_owner_after_a_market_move(self):
+        spread = _zero_curve(0.001)
+        cme = self.sofr + spread
+        market = MarketContext(self.as_of, {CURVE: self.sofr, "USD.CME": cme, "USD.CMECSA": cme})
+        self.assertEqual(market.curve_owner("USD.CMECSA"), "USD.CME")
+        self.assertEqual(market.owned("USD.CME"), (spread,))
+        self.assertEqual(market.owned("USD.CMECSA"), ())
+        for moved in (market.bump("USD.CME", 1e-4), market.with_curve(CURVE, _zero_curve(0.05))):
+            self.assertIs(moved["USD.CME"].zero_curve, moved["USD.CMECSA"].zero_curve)
+            self.assertEqual(moved.owned("USD.CMECSA"), ())
+
     def _chain(self) -> MarketContext:
         market = MarketContext(self.as_of, {CURVE: self.sofr, DISCOUNT: self.sofr})
         market[FEDFUND] = market[CURVE].zero_curve - 5 * bp

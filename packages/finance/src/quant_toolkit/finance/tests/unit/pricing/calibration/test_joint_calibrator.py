@@ -12,10 +12,12 @@ from quant_toolkit.finance.pricing.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,
+    JointCalibrationResult,
     JointCalibrator,
     Quote,
     SolverResult,
     SpreadHelper,
+    compile_calibration,
     spread_helper,
     swap_helper,
 )
@@ -47,6 +49,26 @@ def _coupled():
     for helper in helpers:
         helper.quote = Quote(helper.implied(truth), helper.quote.kind)
     return helpers, truth
+
+
+def test_program_collapses_only_the_coupled_group():
+    helpers, truth = _coupled()
+    ust = "USD.UST-OTR.1D"
+    extra = spread_helper(rate_index=ust, over=FED, spread=0.0005, tenor="3Y", as_of=AS_OF)
+    plan = compile_calibration([extra, *reversed(helpers)], as_of=AS_OF)
+    assert plan.groups == ((FED, SOFR), (ust,))
+    assert "Joint" in plan.explain()
+    assert plan.dependencies[ust] == (FED, SOFR)
+    fit = plan.calibrate(jacobian=True)
+    assert isinstance(fit.results[SOFR], JointCalibrationResult)
+    assert fit.results[FED] is fit.results[SOFR]
+    assert fit.diagnostics[SOFR].rank == 5
+    assert fit.results[SOFR].jacobian.shape == (5, 5)
+    for key in (SOFR, FED):
+        np.testing.assert_allclose(fit.market.owned(key)[0].params, truth.owned(key)[0].params, atol=1e-9, rtol=0)
+    np.testing.assert_allclose([h.residual(fit.market) for h in [extra, *helpers]], 0.0, atol=1e-10)
+    with pytest.raises(ValueError, match="simultaneous solver"):
+        compile_calibration(helpers, as_of=AS_OF, solver=Bootstrapper())
 
 
 def test_coupled_recovery_and_full_jacobian():
