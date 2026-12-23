@@ -8,11 +8,7 @@ from quant_toolkit.finance.pricing.risk.template import (
     RiskTemplate, BoundRiskTemplate, QuoteRisk, TemplateError, TemplateLimits, TemplateDiagnostics,
 )
 from quant_toolkit.finance.pricing.risk.engine import RiskEngine, CurveRiskReport
-
-try:  # optional accelerator
-    from quant_toolkit.finance.pricing.risk.adjoint import NumbaRisk
-except ImportError:  # pragma: no cover - minimal installation without numba
-    NumbaRisk = None
+from quant_toolkit.finance.pricing.risk.adjoint import NumbaRisk
 
 __all__ = [
     "Sensitivities", "KeyRateLadder", "NumbaRisk", "RiskEngine", "CurveRiskReport",

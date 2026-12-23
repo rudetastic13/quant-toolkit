@@ -15,8 +15,6 @@ from quant_toolkit.finance.pricing.risk import NumbaRisk
 from quant_toolkit.finance.pricing.risk.sensitivities import Sensitivities
 from quant_toolkit.finance.pricing.types import Backend
 
-pytest.importorskip("numba")
-
 CURVE = curve_name("USD", "USD.SOFR.1D")
 
 

@@ -229,7 +229,7 @@ class CurveCalibrator:
         market: MarketContext,
         *,
         jacobian: bool = False,
-        jacobian_backend: Backend = Backend.Numba,
+        jacobian_backend: Backend | None = None,
     ) -> CalibrationResult:
         """Solve for the target key.
 
@@ -238,7 +238,8 @@ class CurveCalibrator:
         any interpolation scheme; pass ``jacobian_backend=Backend.Jax`` only for validation
         against traced autodiff (log-linear DF atoms only).
         """
-        jacobian_backend = Backend(jacobian_backend)
+        if jacobian_backend is not None:
+            jacobian_backend = Backend(jacobian_backend)
         helpers = list(self.instruments)
         if not helpers:
             raise ValueError("CurveCalibrator requires at least one instrument")
@@ -337,13 +338,14 @@ class CurveCalibrator:
 
         jac = None
         if jacobian:
-            if jacobian_backend == Backend.Numba:
-                from quant_toolkit.finance.pricing.risk.jacobian import calibration_jacobian
-            elif jacobian_backend == Backend.Jax:
+            if jacobian_backend == Backend.Jax:
                 from quant_toolkit.finance.pricing.engines.jax.calibration import calibration_jacobian
+
+                jac = calibration_jacobian(helpers, key, out, out[key])
             else:
-                raise NotImplementedError(f"calibration Jacobian backend {jacobian_backend.name} is not implemented")
-            jac = calibration_jacobian(helpers, key, out, out[key])  # the JAX oracle still reads the curve
+                from quant_toolkit.finance.pricing.risk.jacobian import calibration_jacobian
+
+                jac = calibration_jacobian(helpers, key, out, backend=jacobian_backend)
 
         return CalibrationResult(
             zero_curve=curve,

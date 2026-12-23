@@ -35,8 +35,6 @@ keywords = ["finance", "pricing", "rates", "quant", "data-science"]
 
 
 [project.optional-dependencies]
-# optional jitted kernels and the Numba engine (finance degrades without it)
-accel = ["numba>=0.64"]
 # validation oracles for the engines (JAX today; QuantLib may join)
 oracle = ["jax", "jaxlib"]
 # toolchain for the finance._core C++ extension (bin/bash/build_core.sh, bin/powershell/build_core.ps1); pybind11 3.x supports CPython 3.14

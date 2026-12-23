@@ -14,7 +14,7 @@ class TestProgramRegistry(UnitTest):
         self.assertTrue(has_program(Backend.Numpy))
         self.assertIs(program_class(Backend.Numpy), NumpyProgram)
 
-    def test_numba_is_registered_when_installed(self):
+    def test_numba_is_registered(self):
         from quant_toolkit.finance.pricing.engines.numba import NumbaProgram
 
         self.assertIs(program_class(Backend.Numba), NumbaProgram)

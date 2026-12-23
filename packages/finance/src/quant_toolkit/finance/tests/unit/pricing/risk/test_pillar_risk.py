@@ -12,12 +12,11 @@ from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, Vol
 from quant_toolkit.finance.pricing.calibration import deposit_helper, fra_helper, futures_helper, swap_helper
 from quant_toolkit.finance.pricing.pricers import FuturesPricer, SwapPricer, SwaptionPricer
 from quant_toolkit.finance.pricing.risk import NumbaRisk, calibration_jacobian, pillar_risk, template_jacobian
+from quant_toolkit.finance.pricing.types import Backend
 
 SOFR = "USD.SOFR.1D"
 STDCSA = "USD.STDCSA"
 FEDFUND = "USD.FEDFUND.1D"
-
-pytest.importorskip("numba")
 
 
 def _market(as_of: Date) -> MarketContext:
@@ -148,6 +147,11 @@ class TestTemplateJacobian(UnitTest):
 
     def test_single_curve_blocks_match_finite_differences(self):
         jac = template_jacobian(self.sofr_helpers, self.market)
+        np.testing.assert_allclose(jac.block(SOFR), _fd(self.sofr_helpers, self.market, SOFR), rtol=1e-6, atol=1e-8)
+
+    def test_numpy_jacobian_handles_swaps_and_futures(self):
+        with self.assertWarnsRegex(RuntimeWarning, "finite differences"):
+            jac = template_jacobian(self.sofr_helpers, self.market, backend=Backend.Numpy)
         np.testing.assert_allclose(jac.block(SOFR), _fd(self.sofr_helpers, self.market, SOFR), rtol=1e-6, atol=1e-8)
 
     def test_calibration_jacobian_is_the_target_block(self):

@@ -11,10 +11,11 @@ from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.priceable import compile_instruments, pricer_registry
 from quant_toolkit.finance.products import Swaption
 from quant_toolkit.finance.markets.vols import VolUnits
-from quant_toolkit.finance.pricing.engines import kernel, select_backend
+from quant_toolkit.finance.pricing.engines import GradientResult, kernel, select_backend
 from quant_toolkit.finance.pricing.engines.numpy.option import OptionGreeks
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.pricers.protocol import (
+    CURVE_MEASURES,
     PillarGradient,
     declare_measures,
     dv01_from,
@@ -45,7 +46,10 @@ class SwaptionPricingResult:
     annuity: np.ndarray
     volatility: np.ndarray
     greeks: OptionGreeks
-    extras: dict[str, Any] = field(default_factory=dict)   # on-demand measures, by request name
+    extras: dict[str, Any] = field(default_factory=dict)  # on-demand measures, by request name
+
+    gradient_backend: Backend | None = None
+    gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {
         "pv": "pv", "forward": "forward", "annuity": "annuity", "volatility": "volatility", "greeks": "greeks",
@@ -78,6 +82,8 @@ class SwaptionRiskResult:
     curve_gradient: np.ndarray
     dv01: np.ndarray
     vol_gradient: dict[str, np.ndarray]
+    gradient_backend: Backend | None = None
+    gradient_method: str | None = None
 
 
 class SwaptionProgram:
@@ -85,12 +91,14 @@ class SwaptionProgram:
 
     measures = declare_measures(SwaptionPricingResult.fields)
 
-    def __init__(self, swaptions: list[Swaption], backend: Backend):
+    def __init__(self, swaptions: list[Swaption], backend: Backend, *, gradient_backend: Backend | None = None):
         if not swaptions:
             raise ValueError("SwaptionPricer requires at least one swaption")
         self.swaptions = tuple(swaptions)
         unit_swaps = [option.underlying.with_fixed_coupon(1.0) for option in swaptions]
-        self.program: PricingProgram = compile_instruments(unit_swaps, backend=backend)
+        self.program: PricingProgram = compile_instruments(
+            unit_swaps, backend=backend, gradient_backend=gradient_backend
+        )
         # Each fixed-float swap compiles its receive leg first.
         self._payer = np.array([option.payer for option in swaptions])
         first = 2 * np.arange(len(swaptions))
@@ -108,13 +116,12 @@ class SwaptionProgram:
         names = np.array([option.vol_name or str(option.underlying.rate_index) for option in swaptions])
         self._vol_groups = {name: names == name for name in dict.fromkeys(names.tolist())}
 
-    def _underlying(self, market):
-        raw = self.program.reprice(market)
+    def _underlying(self, raw):
         fixed_pv = raw.leg_pv[self.fixed_leg]
         float_pv = raw.leg_pv[self.float_leg]
         forward = -float_pv / fixed_pv
         annuity = np.abs(fixed_pv)
-        return raw, fixed_pv, float_pv, forward, annuity
+        return forward, annuity
 
     def _option_inputs(self, market, forward):
         """Strike, expiry, tenor and vol per option, plus the ``(name, cube, mask)`` groups the vols came from."""
@@ -157,36 +164,35 @@ class SwaptionProgram:
 
         ``requests`` is checked against the known vocabulary; the kernel returns value and
         greeks in one pass, so every field is always populated.  ``zero_ladder`` (curve delta at
-        sticky strike as a :class:`PillarRisk`) runs the Numba adjoint and is computed only when
-        named, as are ``dv01``, ``gamma_1bp`` and ``gamma_ladder``.  The curve gammas difference
+        sticky strike as a :class:`PillarRisk`) uses the selected gradient engine only when
+        named, as do ``dv01``, ``gamma_1bp`` and ``gamma_ladder``.  The curve gammas difference
         that sticky-strike delta, so they are gamma at fixed vol; ``gamma`` is a different thing,
         the option's gamma to the forward.
         """
         asked = resolve_requests(requests, self.measures, SwaptionPricingResult.fields)
-        _, _, _, forward, annuity = self._underlying(market)
+        gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
+        raw = self.program.pricing_kernel(market, gradient)
+        forward, annuity = self._underlying(raw)
         strike, expiry, _, vol, groups = self._option_inputs(market, forward)
         unit = self._unit_greeks(forward, strike, expiry, vol, groups)
         monetary = OptionGreeks(*(self.position * annuity * value for value in dataclasses.astuple(unit)))
+        cache = {}
+        if gradient is not None:
+            pillar = self._pillar(market, gradient, monetary.value, unit if raw is gradient.primal else None)
+            cache = {"pillar_gradient": pillar, "gradient_backend": gradient.backend}
         return SwaptionPricingResult(
             pv=monetary.value,
             forward=forward,
             annuity=annuity,
             volatility=vol,
             greeks=monetary,
-            extras=on_demand(self, market, asked, settings=settings),
+            extras=on_demand(self, market, asked, cache, settings),
+            gradient_backend=gradient.backend if gradient else None,
+            gradient_method=gradient.method if gradient else None,
         )
 
-    def risk(self, market, curve: str | None = None, *, bp: float = 1e-4) -> SwaptionRiskResult:
-        """Chain option delta through the underlying forward and annuity adjoints.
-
-        Over the block ``curve`` reports under, or over every parameter block of the prepared
-        program when ``curve`` is ``None``.  Always runs on the Numba adjoint regardless of the
-        reprice backend (numpy has no analytic adjoint), and holds the quoted vol fixed under
-        curve moves (sticky strike) — there is no dvol/dforward cross term.  Vol risk is
-        monetary vega spread onto each cube's parameters by ``ModelVolCube.vol_gradient``.
-        """
-        numba_program = self.program.prepare(market, backend=Backend.Numba)
-        adjoint = numba_program.value_and_grad(market)
+    def _curve_gradient(self, adjoint: GradientResult, unit: OptionGreeks, curve: str | None = None) -> np.ndarray:
+        """Chain sticky-strike option delta through the forward and annuity."""
         if curve is None:
             flow_gradient = adjoint.cashflow_index_gradient + adjoint.cashflow_funding_gradient
         else:
@@ -196,30 +202,57 @@ class SwaptionProgram:
         float_gradient = leg_gradient[self.float_leg]
         fixed_pv = adjoint.primal.leg_pv[self.fixed_leg]
         float_pv = adjoint.primal.leg_pv[self.float_leg]
-        forward = -float_pv / fixed_pv
         annuity = np.abs(fixed_pv)
         d_forward = -(
             float_gradient * fixed_pv[:, None] - float_pv[:, None] * fixed_gradient
         ) / (fixed_pv * fixed_pv)[:, None]
         d_annuity = np.sign(fixed_pv)[:, None] * fixed_gradient
 
-        strike, expiry, tenor, vol, groups = self._option_inputs(market, forward)
-        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
-        curve_gradient = self.position[:, None] * (
+        return self.position[:, None] * (
             unit.value[:, None] * d_annuity + annuity[:, None] * unit.delta[:, None] * d_forward
         )
+
+    def risk(self, market, curve: str | None = None, *, bp: float = 1e-4) -> SwaptionRiskResult:
+        """Sticky-strike curve risk and monetary vega spread onto the cube parameters."""
+        adjoint = self.program.gradient(market)
+        forward, annuity = self._underlying(adjoint.primal)
+        strike, expiry, tenor, vol, groups = self._option_inputs(market, forward)
+        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
+        curve_gradient = self._curve_gradient(adjoint, unit, curve)
         vega = self.position * annuity * unit.vega
         vol_gradient = {}
         for name, cube, mask in groups:
             gradient = np.zeros((len(self.swaptions), cube.params.size))
             gradient[mask] = vega[mask, None] * cube.vol_gradient(expiry[mask], tenor[mask], strike[mask], forward[mask])
             vol_gradient[name] = gradient
-        return SwaptionRiskResult(curve_gradient=curve_gradient, dv01=curve_gradient * bp, vol_gradient=vol_gradient)
+        return SwaptionRiskResult(
+            curve_gradient=curve_gradient,
+            dv01=curve_gradient * bp,
+            vol_gradient=vol_gradient,
+            gradient_backend=adjoint.backend,
+            gradient_method=adjoint.method,
+        )
 
-    def pillar_gradient(self, market) -> PillarGradient:
+    def _pillar(
+        self, market, gradient: GradientResult, value: np.ndarray, unit: OptionGreeks | None = None
+    ) -> PillarGradient:
+        if unit is None:
+            forward, _ = self._underlying(gradient.primal)
+            strike, expiry, _, vol, groups = self._option_inputs(market, forward)
+            unit = self._unit_greeks(forward, strike, expiry, vol, groups)
+        return PillarGradient(
+            gradient.layout, self._curve_gradient(gradient, unit), value, gradient.backend, gradient.method
+        )
+
+    def pillar_gradient(self, market, *, backend: Backend | None = None) -> PillarGradient:
         """Curve delta at sticky strike over every curve parameter."""
-        numba = self.program.prepare(market, backend=Backend.Numba)
-        return PillarGradient(numba.layout, self.risk(market).curve_gradient, self.price(market, ["pv"]).value)
+        gradient = self.program.gradient(market, backend=backend)
+        raw = self.program.pricing_kernel(market, gradient)
+        forward, annuity = self._underlying(raw)
+        strike, expiry, _, vol, groups = self._option_inputs(market, forward)
+        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
+        value = self.position * annuity * unit.value
+        return self._pillar(market, gradient, value, unit if raw is gradient.primal else None)
 
 
 measure(SwaptionProgram, "zero_ladder")(pillar_measure)
@@ -245,12 +278,14 @@ def _gamma_ladder(program, market, context):
 
 @register_with(pricer_registry, Swaption, overwrite=True)
 class SwaptionPricer:
-    # Numpy is the always-available reference (numba is optional); pass Backend.Numba for
-    # the fused hot path.  risk() uses the Numba adjoint either way.
     default_backend = Backend.Numpy
 
-    def compile(self, swaptions: list[Swaption], *, backend: Backend | None = None) -> SwaptionProgram:
-        return SwaptionProgram(swaptions, select_backend(backend, self.default_backend))
+    def compile(
+        self, swaptions: list[Swaption], *, backend: Backend | None = None, gradient_backend: Backend | None = None
+    ) -> SwaptionProgram:
+        return SwaptionProgram(
+            swaptions, select_backend(backend, self.default_backend), gradient_backend=gradient_backend
+        )
 
     def price(self, swaptions: list[Swaption], market, *, backend: Backend | None = None):
         return self.compile(swaptions, backend=backend).price(market)

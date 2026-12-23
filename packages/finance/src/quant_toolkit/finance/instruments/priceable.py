@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 if TYPE_CHECKING:
     from quant_toolkit.finance.markets.context import MarketContext
     from quant_toolkit.finance.pricing.pricers.protocol import Pricer, Program
+    from quant_toolkit.finance.pricing.types import Backend
     from quant_toolkit.finance.pricing.valuation import Valuation
 
 from quant_toolkit.common.object.serializer import Serializable
@@ -57,7 +58,9 @@ def pricer_class(instrument_type: type) -> type[Pricer]:
     )
 
 
-def compile_instruments(instruments: Sequence[Any], *, backend=None) -> Program:
+def compile_instruments(
+    instruments: Sequence[Any], *, backend: Backend | None = None, gradient_backend: Backend | None = None
+) -> Program:
     """Compile instruments that share a pricer into one program.
 
     Parameters
@@ -65,6 +68,8 @@ def compile_instruments(instruments: Sequence[Any], *, backend=None) -> Program:
     instruments : sequence
         Non-empty; every element must resolve to the same pricer (swaps, deposits and FRAs
         share one; futures and swaptions each have their own).
+    gradient_backend : Backend, optional
+        Pin curve sensitivities to this backend. The default prefers native gradients.
     backend : Backend, optional
         ``None`` is the pricer's default.
 
@@ -85,7 +90,10 @@ def compile_instruments(instruments: Sequence[Any], *, backend=None) -> Program:
     if len(classes) > 1:
         names = ", ".join(sorted(cls.__name__ for cls in classes))
         raise ValueError(f"instruments resolve to several pricers ({names}); compile each product separately")
-    return classes.pop()().compile(list(instruments), backend=backend)
+    pricer = classes.pop()()
+    if gradient_backend is not None:
+        return pricer.compile(list(instruments), backend=backend, gradient_backend=gradient_backend)
+    return pricer.compile(list(instruments), backend=backend)
 
 
 class Priceable(Serializable):

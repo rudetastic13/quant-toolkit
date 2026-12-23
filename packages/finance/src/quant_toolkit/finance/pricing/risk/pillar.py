@@ -119,8 +119,8 @@ class PillarRisk:
         )
 
 
-def pillar_risk(program, market, *, backend: Backend = Backend.Numba, labels=None) -> PillarRisk:
-    """``∂value/∂z`` of every position in ``program`` at ``market``, from the analytic adjoint.
+def pillar_risk(program, market, *, backend: Backend | None = None, labels=None) -> PillarRisk:
+    """``∂value/∂z`` of every position in ``program`` at ``market``, from the selected gradient engine.
 
     Parameters
     ----------
@@ -130,16 +130,14 @@ def pillar_risk(program, market, *, backend: Backend = Backend.Numba, labels=Non
         swaptions give curve delta at sticky strike.
     market : MarketContext
     backend : Backend
-        Only ``Numba`` has the adjoint.
+        Pin the gradient backend. Omit for automatic selection.
     labels : sequence of str, optional
 
     Returns
     -------
     PillarRisk
     """
-    if Backend(backend) != Backend.Numba:
-        raise NotImplementedError(f"pillar_risk needs the Numba adjoint; backend {Backend(backend).name} has none")
     if not isinstance(program, Program):
         raise TypeError(f"pillar_risk has no adapter for {type(program).__name__}")
-    gradient = program.pillar_gradient(market)
+    gradient = program.pillar_gradient(market) if backend is None else program.pillar_gradient(market, backend=backend)
     return PillarRisk.from_layout(gradient.layout, gradient.values, gradient.value, labels)

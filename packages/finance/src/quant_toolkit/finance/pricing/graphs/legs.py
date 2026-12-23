@@ -23,11 +23,11 @@ def build_leg_graph(*, use_adjoint: bool = False) -> PricingGraph:
 
         @graph.compute
         def adjoint(program: PricingProgram, market, backend):
-            return program.prepare(market, backend=backend).value_and_grad(market)
+            return program.gradient(market, pricing_backend=backend)
 
         @graph.compute
-        def kernel(adjoint) -> KernelResult:
-            return adjoint.primal
+        def kernel(program: PricingProgram, market, backend, adjoint) -> KernelResult:
+            return program.pricing_kernel(market, adjoint, backend)
     else:
 
         @graph.compute

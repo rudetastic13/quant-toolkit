@@ -305,7 +305,6 @@ class TestCompositeThroughNumbaEngine(UnitTest):
 
 
     def setUp(self):
-        pytest.importorskip("numba")
         from quant_toolkit.finance.dates import Date
         from quant_toolkit.finance.products import FixedFloatSwap
         from quant_toolkit.finance.markets.context import MarketContext

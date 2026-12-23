@@ -19,7 +19,7 @@ The root [pyproject.toml](pyproject.toml) defines the `quant-toolkit` meta-packa
 
 Run commands from the repository root. Target Python 3.12+ and check [pricing-latest.txt](conda/pricing/pricing-latest.txt) for the active environment definition. The current YAML pins Python 3.12. Conda supplies Python and pip. Library dependencies come from the project files.
 
-Initialize Conda for your shell before first use. Source the setup script so activation persists. It creates the environment if needed and installs common, finance, and the root package in editable mode with `dev,notebook,accel`.
+Initialize Conda for your shell before first use. Source the setup script so activation persists. It creates the environment if needed and installs common, finance, and the root package in editable mode with `dev,notebook`.
 
 | Task | Bash | PowerShell |
 | --- | --- | --- |

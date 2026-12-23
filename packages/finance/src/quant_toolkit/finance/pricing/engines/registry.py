@@ -22,9 +22,20 @@ the Numba adjoint, since every engine implements the same model.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from quant_toolkit.finance.pricing.engines.protocol import PricingEngine
+from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs
+from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.common.registry import Registry, create_factory
 
-program_registry: Registry = Registry("PricingPrograms")
+if TYPE_CHECKING:
+    from quant_toolkit.finance.markets.context import MarketContext
+
+EngineFactory = Callable[[KernelInputs, "MarketContext"], PricingEngine]
+
+program_registry: Registry[EngineFactory] = Registry("PricingPrograms")
 kernel_registry: Registry = Registry("PricingKernels")
 
 # Convenience dispatcher: kernel((kernel_id, backend), *args, **kwargs)
@@ -36,12 +47,12 @@ def has_kernel(kernel_id: str, backend) -> bool:
     return kernel_registry.has((kernel_id, backend))
 
 
-def has_program(backend) -> bool:
+def has_program(backend: Backend) -> bool:
     """True if a program class is registered for ``backend``."""
     return program_registry.has(backend)
 
 
-def select_backend(backend, default):
+def select_backend(backend: Backend | None, default: Backend) -> Backend:
     """``backend`` (or ``default`` when ``None``) as a ``Backend`` with a registered engine.
 
     Raises
@@ -54,13 +65,13 @@ def select_backend(backend, default):
     return selected
 
 
-def program_class(backend):
+def program_class(backend: Backend) -> EngineFactory:
     """The program class registered for ``backend``.
 
     Raises
     ------
     NotImplementedError
-        If no engine is registered (for Numba: numba is not installed).
+        If no engine is registered.
     """
     cls = program_registry.get(backend)
     if cls is None:

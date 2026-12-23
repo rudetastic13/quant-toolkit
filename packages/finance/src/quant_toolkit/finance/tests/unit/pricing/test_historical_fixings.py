@@ -18,8 +18,6 @@ from quant_toolkit.finance.pricing.risk import NumbaRisk
 from quant_toolkit.finance.pricing.types import Backend, RateKind
 from quant_toolkit.finance.tests import finance_data_dir
 
-pytest.importorskip("numba")
-
 CURVE = "USD.SOFR.1D"
 ORIGIN = np.datetime64("2026-06-01", "D")
 
@@ -132,6 +130,18 @@ class TestSeasonedSofrRisk(UnitTest):
             down_flow = self.program.price(down).cashflows.flow_pv[target]
             finite_difference[:, column] = (up_flow - down_flow) / 2.0
         np.testing.assert_allclose(analytic, finite_difference, rtol=2e-4, atol=1e-4)
+
+    def test_finite_difference_preserves_realized_and_expired_rows(self):
+        result = self.program.gradient(self.market, method="finite_difference", backend=Backend.Numpy)
+        expired = self.inputs.pay_dates < ORIGIN
+        historical, _ = self._observation_classification()
+        np.testing.assert_array_equal(result.cashflow_index_gradient[expired | historical], 0.0)
+        np.testing.assert_array_equal(result.cashflow_funding_gradient[expired], 0.0)
+        for role in ("index", "funding"):
+            actual = result.cashflow_gradient(CURVE, role=role)
+            expected = self.risk.base.cashflow_gradient(CURVE, role=role)
+            # Compare dollar risk per bp with a sub-cent allowance for daily compounding.
+            np.testing.assert_allclose(actual * 1e-4, expected * 1e-4, rtol=1e-7, atol=1e-3)
 
     def test_numba_and_numpy_seasoned_prices_match(self):
         numpy = self.program.reprice(self.market, backend=Backend.Numpy)

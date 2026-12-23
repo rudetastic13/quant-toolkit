@@ -11,6 +11,8 @@ from typing import Any, ClassVar, Mapping
 
 import numpy as np
 
+from quant_toolkit.finance.pricing.types import Backend
+
 FloatArray = np.ndarray
 
 
@@ -93,7 +95,10 @@ class PricingResult:
     instrument_pv: FloatArray          # (n_instruments,)
     leg_pv: FloatArray                 # (n_legs,)
     cashflows: CashflowReport | None = None
-    extras: dict[str, Any] = field(default_factory=dict)   # on-demand measures, by request name
+    extras: dict[str, Any] = field(default_factory=dict)  # on-demand measures, by request name
+
+    gradient_backend: Backend | None = None
+    gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {"pv": "instrument_pv", "leg_pvs": "leg_pv", "cashflows": "cashflows"}
 

@@ -24,7 +24,7 @@ from quant_toolkit.finance.dates.enums import Frequency, Roll
 from quant_toolkit.finance.dates.schedules import generate_schedule
 from quant_toolkit.finance.dates.schedules.compiled import generate_schedule_cpp
 from quant_toolkit.finance.dates.schedules.loop_based import generate_schedule_loop
-from quant_toolkit.finance.dates.schedules.numba_based import generate_schedule_numba, is_available as numba_available
+from quant_toolkit.finance.dates.schedules.numba_based import generate_schedule_numba
 
 
 def _arange_months(step: int) -> np.ndarray:
@@ -70,15 +70,13 @@ class TestScheduleGenerationPerformance(PerformanceTest):
             )
             bench.add("while-loop (py)", lambda: generate_schedule_loop(*args, **kwargs))
             bench.add("vectorized (np)", lambda: generate_schedule(*args, **kwargs))
-            if numba_available():
-                bench.add("numba @njit", lambda: generate_schedule_numba(*args, **kwargs))
+            bench.add("numba @njit", lambda: generate_schedule_numba(*args, **kwargs))
             if core_available():
                 bench.add("C++ pybind11", lambda: generate_schedule_cpp(*args, **kwargs))
             result = suite.run(bench)
 
             # only assert orderings that are robust across machines; the rest is reported
-            if numba_available():
-                self.assertLess(result["numba @njit"].per_call, result["while-loop (py)"].per_call)
+            self.assertLess(result["numba @njit"].per_call, result["while-loop (py)"].per_call)
             if core_available():
                 self.assertLess(result["C++ pybind11"].per_call, result["while-loop (py)"].per_call)
         suite.finish()

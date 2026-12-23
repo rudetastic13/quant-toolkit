@@ -301,7 +301,7 @@ class RiskTemplate:
 
     # -- binding ------------------------------------------------------------------------
 
-    def bind(self, market, *, backend: Backend = Backend.Numba) -> BoundRiskTemplate:
+    def bind(self, market, *, backend: Backend | None = None) -> BoundRiskTemplate:
         """Compute the Jacobian, the basis, the transfer and the diagnostics against ``market``.
 
         Raises

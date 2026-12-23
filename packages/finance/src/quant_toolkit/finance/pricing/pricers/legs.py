@@ -202,7 +202,13 @@ class LegPricer:
 
     default_backend = Backend.Numpy
 
-    def compile(self, instruments: Sequence[LegInstrument], *, backend: Backend | None = None) -> PricingProgram:
+    def compile(
+        self,
+        instruments: Sequence[LegInstrument],
+        *,
+        backend: Backend | None = None,
+        gradient_backend: Backend | None = None,
+    ) -> PricingProgram:
         legs: list[LegSpec] = []
         spread_legs: list[int] = []
         for index, instrument in enumerate(instruments):
@@ -215,6 +221,7 @@ class LegPricer:
             inputs=compile_portfolio(legs),
             backend=select_backend(backend, self.default_backend),
             spread_legs=tuple(spread_legs),
+            gradient_backend=gradient_backend,
         )
 
     def price(self, instruments: Sequence[LegInstrument], market, *, backend: Backend | None = None) -> PricingResult:

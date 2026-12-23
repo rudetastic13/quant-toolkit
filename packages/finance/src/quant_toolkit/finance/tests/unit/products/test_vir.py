@@ -13,7 +13,6 @@ from quant_toolkit.finance.instruments.priceable import compile_instruments
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.pricing.calibration import swap_helper
-from quant_toolkit.finance.pricing.engines import has_program
 from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.finance.products import BasisSwap, FixedFloatSwap, OISSwap
 
@@ -134,6 +133,5 @@ def test_par_spread_zeroes_unequal_schedules_in_a_mixed_book(spread_on):
     assert result.instrument_pv[0] == pytest.approx(-result.instrument_pv[2], abs=1e-8)
     at_par = BasisSwap(**terms, notional=1e6, spread=par)
     assert at_par(market, ["pv"]).pv == pytest.approx(0.0, abs=1e-8)
-    if has_program(Backend.Numba):
-        compiled = book.price(market, ["par_spread"], backend=Backend.Numba)
-        np.testing.assert_allclose(compiled.get("par_spread"), result.get("par_spread"), atol=1e-12, rtol=0)
+    compiled = book.price(market, ["par_spread"], backend=Backend.Numba)
+    np.testing.assert_allclose(compiled.get("par_spread"), result.get("par_spread"), atol=1e-12, rtol=0)

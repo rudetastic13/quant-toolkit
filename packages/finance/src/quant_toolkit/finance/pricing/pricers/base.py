@@ -13,7 +13,8 @@ which sits on top of this.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, ClassVar, Sequence
 
@@ -21,10 +22,18 @@ import numpy as np
 
 from quant_toolkit.common.graph import Run
 from quant_toolkit.finance.pricing.calculators import legs
-from quant_toolkit.finance.pricing.engines import program_class
+from quant_toolkit.finance.pricing.engines import (
+    DifferentiableEngine,
+    GradientMethod,
+    GradientResult,
+    PricingEngine,
+    program_class,
+)
+from quant_toolkit.finance.pricing.engines.finite_difference import finite_difference
 from quant_toolkit.finance.pricing.graphs import ADJOINT_LEG_GRAPH, LEG_GRAPH
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 from quant_toolkit.finance.pricing.pricers.protocol import (
+    CURVE_MEASURES,
     MeasureContext,
     PillarGradient,
     declare_measures,
@@ -54,7 +63,10 @@ class PricingProgram:
     inputs: KernelInputs
     backend: Backend = Backend.Numpy
     spread_legs: tuple[int, ...] = ()  # quoted leg indices, including zero-spread basis swaps
-    _prepared: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    gradient_backend: Backend | None = field(default=None, kw_only=True)
+    _warned_fallback: bool = field(default=False, init=False, repr=False, compare=False)
+    _native: dict[Backend, DifferentiableEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _prepared: dict[Backend, PricingEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     measures: ClassVar[frozenset[str]] = declare_measures(_BASE_MEASURES)
 
@@ -73,7 +85,7 @@ class PricingProgram:
         """Fixed coupon rows shared across markets, prepared on first use."""
         return legs.coupon_geometry(self.inputs, self._flow_legs)
 
-    def prepare(self, market, *, backend: Backend | None = None):
+    def prepare(self, market: MarketContext, *, backend: Backend | None = None) -> PricingEngine:
         """The engine program for ``backend``, prepared against ``market`` and cached per backend.
 
         Preparation is keyed to the market's curve geometry (origin, pillars, schemes): scenario and
@@ -85,9 +97,77 @@ class PricingProgram:
         if prepared is None or not prepared.compatible(market):
             prepared = program_class(selected)(self.inputs, market)
             self._prepared[selected] = prepared
+            if isinstance(prepared, DifferentiableEngine):
+                self._native[selected] = prepared
+            else:
+                self._native.pop(selected, None)
         return prepared
 
-    def reprice(self, market, *, backend: Backend | None = None):
+    def _gradient_engine(
+        self, market: MarketContext, method: GradientMethod, backend: Backend | None, pricing_backend: Backend | None
+    ) -> tuple[Backend, PricingEngine]:
+        """Resolve capability before execution. Failures in preparation or pricing propagate."""
+        if method not in ("auto", "native", "finite_difference"):
+            raise ValueError(f"unknown gradient method {method!r}")
+        pin = self.gradient_backend if backend is None else backend
+        pricing = self.backend if pricing_backend is None else Backend(pricing_backend)
+        selected = pricing if pin is None else Backend(pin)
+        engine = self.prepare(market, backend=selected)
+        if method == "finite_difference" or selected in self._native:
+            return selected, engine
+        if pin is None and selected != Backend.Numba:
+            candidate = self.prepare(market, backend=Backend.Numba)
+            if Backend.Numba in self._native:
+                return Backend.Numba, candidate
+        if method == "native":
+            raise NotImplementedError(f"no native gradient available for {selected.name}")
+        return selected, engine
+
+    def native_backend(self, market: MarketContext) -> Backend | None:
+        """Return the selected native gradient backend, or None for numerical risk."""
+        selected, _ = self._gradient_engine(market, "auto", None, None)
+        return selected if selected in self._native else None
+
+    def gradient(
+        self,
+        market: MarketContext,
+        *,
+        method: GradientMethod = "auto",
+        backend: Backend | None = None,
+        step: float = 1e-5,
+        pricing_backend: Backend | None = None,
+    ) -> GradientResult:
+        """Return cashflow and instrument gradients per unit of owned curve parameter.
+
+        An explicit backend overrides the compiled gradient backend. Otherwise
+        prefer the effective pricing engine, then Numba, then central differences.
+        The finite difference step is in absolute parameter units.
+        """
+        selected, engine = self._gradient_engine(market, method, backend, pricing_backend)
+        if method != "finite_difference" and selected in self._native:
+            result = self._native[selected].value_and_grad(market)
+            if result.backend != selected:
+                result = replace(result, backend=selected)
+            return result
+        if method == "auto" and not self._warned_fallback:
+            warnings.warn(
+                f"{selected.name} gradient using finite differences (two reprices per curve parameter)",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self._warned_fallback = True
+        return finite_difference(self.inputs, market, engine, selected, step=step)
+
+    def pricing_kernel(
+        self, market: MarketContext, gradient: GradientResult | None, backend: Backend | None = None
+    ) -> KernelResult:
+        """Reuse the primal only when the requested pricing engine produced it."""
+        selected = self.backend if backend is None else Backend(backend)
+        if gradient is not None and gradient.backend == selected:
+            return gradient.primal
+        return self.reprice(market, backend=backend)
+
+    def reprice(self, market: MarketContext, *, backend: Backend | None = None) -> KernelResult:
         """Raw kernel result (instrument/leg/flow PVs + realized rates)."""
         return self.prepare(market, backend=backend).reprice(market)
 
@@ -113,8 +193,8 @@ class PricingProgram:
             ``None`` is ``pv`` + ``leg_pvs`` + ``cashflows``.  ``pv`` and ``leg_pvs`` come from the
             one kernel pass and are always populated; ``cashflows`` is assembled only when
             requested.  ``zero_ladder``, ``index_ladder`` and ``funding_ladder`` (a
-            :class:`PillarRisk` each: total, projection-only, discounting-only) run the Numba
-            adjoint and are computed only when named.  ``pv01``, ``annuity`` and ``par_coupon``
+            :class:`PillarRisk` each: total, projection-only, discounting-only) use the selected
+            gradient engine and are computed only when named.  ``pv01``, ``annuity`` and ``par_coupon``
             (one number per instrument, from its fixed coupon flows) are also on request, as
             is ``par_spread`` (annual decimal basis spread).
             ``dv01`` reports the PV change for +1bp on every zero pillar of one curve, with
@@ -146,9 +226,8 @@ class PricingProgram:
             kernel = self.reprice(market, backend=backend)
             return PricingResult(legs.pv(kernel), legs.leg_pvs(kernel))
 
-        selected = self.backend if backend is None else Backend(backend)
-        fused = selected == Backend.Numba and not asked.isdisjoint(_ADJOINT_MEASURES)
-        graph = ADJOINT_LEG_GRAPH if fused else LEG_GRAPH
+        needs_gradient = not asked.isdisjoint(_ADJOINT_MEASURES)
+        graph = ADJOINT_LEG_GRAPH if needs_gradient else LEG_GRAPH
         run = Run(graph, {"program": self, "market": market, "backend": backend})
         targets = _ALWAYS_PRICED | (asked & _GRAPH_MEASURES)
         values = run.get(*targets)
@@ -156,18 +235,27 @@ class PricingProgram:
         leg_pv = values.pop("leg_pvs")
 
         # Risk and basis spread requests share the graph's pass with the coupon measures.
+        gradient = run["adjoint"] if needs_gradient else None
         remaining = asked - _BASE_MEASURES
         if remaining or settings:
             cache = {"kernel": run["kernel"]}
-            if fused:
-                cache["adjoint"] = run["adjoint"]
+            if gradient is not None:
+                cache["adjoint"] = gradient
+                cache["gradient_backend"] = gradient.backend
             values.update(on_demand(self, market, remaining, cache, settings))
 
         # Preserve the existing extras order across graph and registry measures.
         if len(values) > 1:
             values = dict(sorted(values.items()))
         cashflows = self._cashflow_report(run["kernel"]) if "cashflows" in asked else None
-        return PricingResult(instrument_pv=instrument_pv, leg_pv=leg_pv, cashflows=cashflows, extras=values)
+        return PricingResult(
+            instrument_pv=instrument_pv,
+            leg_pv=leg_pv,
+            cashflows=cashflows,
+            extras=values,
+            gradient_backend=gradient.backend if gradient else None,
+            gradient_method=gradient.method if gradient else None,
+        )
 
     def _cashflow_report(self, kr: KernelResult) -> CashflowReport:
         """Keep edits to a report local to the pricing call."""
@@ -192,22 +280,25 @@ class PricingProgram:
             is_principal=ki.is_principal.copy(),
         )
 
-    def pillar_gradient(self, market) -> PillarGradient:
-        """Total (projection + discounting) ``d PV / d z`` from the Numba adjoint."""
-        numba = self.prepare(market, backend=Backend.Numba)
-        result = numba.value_and_grad(market)
-        return PillarGradient(numba.layout, result.instrument_total_gradient, result.primal.instrument_pv)
+    def pillar_gradient(self, market: MarketContext, *, backend: Backend | None = None) -> PillarGradient:
+        """Total projection and funding risk from the selected gradient engine."""
+        return _pillar(self.gradient(market, backend=backend))
 
 
-# Measures served by the Numba adjoint pass (which also produces PV).
-_ADJOINT_MEASURES = frozenset({"zero_ladder", "index_ladder", "funding_ladder", "dv01", "gamma_1bp", "gamma_ladder"})
+def _pillar(result: GradientResult) -> PillarGradient:
+    return PillarGradient(
+        result.layout, result.instrument_total_gradient, result.primal.instrument_pv, result.backend, result.method
+    )
+
+
+_ADJOINT_MEASURES = CURVE_MEASURES | {"index_ladder", "funding_ladder"}
 
 
 def _adjoint(program: PricingProgram, market, context: MeasureContext):
-    """The Numba adjoint result, run once per ``price`` call."""
+    """The gradient result, run once per ``price`` call."""
     cache = context.cache
     if "adjoint" not in cache:
-        cache["adjoint"] = program.prepare(market, backend=Backend.Numba).value_and_grad(market)
+        cache["adjoint"] = program.gradient(market)
     return cache["adjoint"]
 
 
@@ -216,9 +307,7 @@ def _gradient(program: PricingProgram, market, context: MeasureContext) -> Pilla
     cache = context.cache
     if "pillar_gradient" not in cache:
         result = _adjoint(program, market, context)
-        cache["pillar_gradient"] = PillarGradient(
-            result.layout, result.instrument_total_gradient, result.primal.instrument_pv
-        )
+        cache["pillar_gradient"] = _pillar(result)
     return cache["pillar_gradient"]
 
 
@@ -226,7 +315,8 @@ def _ladder(program: PricingProgram, market, context: MeasureContext, attribute:
     from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
 
     result = _adjoint(program, market, context)
-    pillar = PillarRisk.from_layout(result.layout, getattr(result, attribute), result.primal.instrument_pv)
+    kernel = context.cache.get("kernel", result.primal)
+    pillar = PillarRisk.from_layout(result.layout, getattr(result, attribute), kernel.instrument_pv)
     return context.ladder(market, pillar)
 
 

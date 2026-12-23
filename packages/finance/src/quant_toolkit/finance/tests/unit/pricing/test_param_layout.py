@@ -96,7 +96,6 @@ class TestParamLayout(UnitTest):
 class TestLayoutThroughTheEngines(UnitTest):
 
     def setUp(self):
-        pytest.importorskip("numba")
         self.as_of = Date(2026, 6, 1)
         self.market = _market(self.as_of)
         self.n = self.market[SOFR].zero_curve.n_params

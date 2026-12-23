@@ -10,7 +10,7 @@ from quant_toolkit.finance.dates.enums import Frequency, Roll, Direction
 from quant_toolkit.finance.dates.schedules import generate_schedule
 from quant_toolkit.finance.dates.schedules.compiled import generate_schedule_cpp, _UNIX_EPOCH_PYORDINAL
 from quant_toolkit.finance.dates.schedules.loop_based import generate_schedule_loop
-from quant_toolkit.finance.dates.schedules.numba_based import generate_schedule_numba, is_available as numba_available
+from quant_toolkit.finance.dates.schedules.numba_based import generate_schedule_numba
 
 
 @pytest.mark.datemath
@@ -118,8 +118,7 @@ class TestScheduleImplParity(UnitTest):
 
     def _imm_impls(self):
         impls = [generate_schedule, generate_schedule_loop]
-        if numba_available():
-            impls.append(generate_schedule_numba)
+        impls.append(generate_schedule_numba)
         if core_available():
             impls.append(generate_schedule_cpp)
         return impls
@@ -156,7 +155,6 @@ class TestScheduleImplParity(UnitTest):
         self._assert_grid_parity(generate_schedule_loop)
         self._assert_rejects_bad_order(generate_schedule_loop)
 
-    @pytest.mark.skipif(not numba_available(), reason="numba not installed")
     def test_numba_parity(self):
         self._assert_grid_parity(generate_schedule_numba)
         self._assert_rejects_bad_order(generate_schedule_numba)
