@@ -13,7 +13,7 @@ the residuals.  Two implementations behind one ``Solver`` protocol:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
@@ -32,6 +32,7 @@ class SolverResult:
     iterations: int
     max_abs_residual: float
     message: str = ""
+    residual_jacobian: FloatArray | None = field(default=None, repr=False)  # final solver estimate, if available
 
 
 @runtime_checkable
@@ -71,6 +72,7 @@ class GlobalSolver:
             iterations=int(res.nfev),
             max_abs_residual=max_r,
             message=str(res.message),
+            residual_jacobian=res.jac,
         )
 
 

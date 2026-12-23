@@ -14,6 +14,7 @@ from quant_toolkit.finance.pricing.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,
+    JointCalibrator,
     Quote,
     QuoteKind,
     SpreadHelper,
@@ -99,6 +100,18 @@ class TestFtpChain(UnitTest):
         self.assertIs(final[STDCSA].zero_curve, final[SOFR].zero_curve)
         for h in self.ust_quotes:
             self.assertAlmostEqual(h.implied(final), h.quote.value, places=10)
+
+    def test_joint_calibration_preserves_the_chain_with_external_funding(self):
+        market = MarketContext(self.as_of, {SOFR: self.sofr, STDCSA: self.sofr})
+        ust, ftp = CurveDefinition(UST), CurveDefinition(FTP)
+        market[UST] = self.sofr + ust.flat_on_pillars(market, self.ust_quotes)
+        market[FTP] = market[UST].zero_curve + ftp.flat_on_pillars(market, self.ftp_quotes)
+        result = JointCalibrator(self.ust_quotes + self.ftp_quotes, [ftp, ust], GlobalSolver()).calibrate(market)
+        self.assertIs(result.market[FTP].zero_curve["base"], result.market[UST].zero_curve)
+        self.assertIs(result.market[UST].zero_curve["base"], self.sofr)
+        self.assertIs(result.market[STDCSA], market[STDCSA])
+        np.testing.assert_allclose(result.market.owned(UST)[0].params, ASW, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(result.market.owned(FTP)[0].params, CREDIT, atol=1e-9, rtol=0)
 
     def test_fit_pay_index_without_reversing_the_market_quote(self):
         helpers = [

@@ -32,6 +32,7 @@ from quant_toolkit.finance.pricing.calibration.calibrator import (
     CurveDefinition,
     LOCAL_INTERPOLATORS,
 )
+from quant_toolkit.finance.pricing.calibration.joint import JointCalibrationResult, JointCalibrator
 
 __all__ = [
     # solvers
@@ -59,5 +60,7 @@ __all__ = [
     "CalibrationResult",
     "CalibrationRow",
     "CurveCalibrator",
+    "JointCalibrationResult",
+    "JointCalibrator",
     "LOCAL_INTERPOLATORS",
 ]
