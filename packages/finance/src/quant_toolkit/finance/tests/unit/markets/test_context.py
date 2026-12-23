@@ -88,6 +88,30 @@ class TestMarketContext(UnitTest):
             market.add(_yield_curve(np.datetime64("2026-06-02"), key=FEDFUND))
         self.assertEqual(len(market), 2)
 
+    def test_joint_parameter_changes_preserve_shared_composites(self):
+        spread = _zero_curve(0.001)
+        fed = self.sofr + spread
+        self.market[FEDFUND] = fed
+        self.market[TERM3M] = CompositeCurve((fed, self.sofr), weights=(1.0, -1.0))
+        self.market[TERM6M] = _zero_curve(0.05)
+        trial = self.market.with_atom_params([(self.sofr, np.full(2, 0.03)), (spread, np.full(2, 0.002))])
+        self.assertTrue(trial.frozen)
+        self.assertIs(trial[CURVE].zero_curve, trial[DISCOUNT].zero_curve)
+        self.assertIs(trial[TERM3M].zero_curve[0], trial[FEDFUND].zero_curve)
+        self.assertIs(trial[FEDFUND].zero_curve["base"], trial[CURVE].zero_curve)
+        self.assertIs(trial[TERM6M], self.market[TERM6M])
+        np.testing.assert_allclose(_z(trial[TERM3M]), 0.002, atol=1e-14, rtol=0)
+        np.testing.assert_allclose(_z(self.market[TERM3M]), 0.001, atol=1e-14, rtol=0)
+
+    def test_atom_updates_reject_stale_duplicate_and_composite_inputs(self):
+        update = (self.sofr, self.sofr.params)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.market.with_atom_params([(_zero_curve(), self.sofr.params)])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.market.with_atom_params([update, update])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.market.with_atom_params([(self.sofr + 5 * bp, self.sofr.params)])
+
     def test_a_scenario_copy_keeps_the_groups_settings(self):
         market = MarketContext(self.as_of)
         market.add(_yield_curve(self.origin), funding_names=[DISCOUNT])

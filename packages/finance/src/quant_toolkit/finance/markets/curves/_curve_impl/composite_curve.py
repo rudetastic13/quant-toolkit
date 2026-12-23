@@ -23,6 +23,7 @@ constant spread for ever while a base curve with ``NotAllowed`` still rejects.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import reduce
 from typing import Hashable, Mapping, Sequence
 
@@ -263,6 +264,13 @@ class CompositeCurve(CurveArithmetic):
                 )
         return tuple(out)
 
+    def map_components(self, bind: Callable[[DiscountCurve], DiscountCurve]) -> CompositeCurve:
+        """Rebind each component once, keeping the component labels and weights."""
+        components = tuple(bind(c) for c in self._components)
+        if all(a is b for a, b in zip(components, self._components)):
+            return self
+        return self._from_parts(components, self._weights, self._labels)
+
     def replace(self, old: DiscountCurve, new: DiscountCurve) -> DiscountCurve:
         """This composite with ``new`` substituted for ``old`` wherever it appears, recursively.
 
@@ -279,10 +287,7 @@ class CompositeCurve(CurveArithmetic):
         """
         if old is self:
             return new
-        components = tuple(c.replace(old, new) for c in self._components)
-        if all(a is b for a, b in zip(components, self._components)):
-            return self
-        return self._from_parts(components, self._weights, self._labels)
+        return self.map_components(lambda c: c.replace(old, new))
 
     # -- queries --------------------------------------------------------------------------
 
