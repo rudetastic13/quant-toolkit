@@ -1,0 +1,27 @@
+{
+    "version":"0.2.0",
+    "configurations": [
+        {
+            "name": "Debug Pytest",
+            "type": "debugpy",
+            "request" : "launch",
+            "module": "pytest",
+            "args": ["${file}", "-s", "--no-header", "--no-cov"],
+            "cwd" : "${workspaceFolder}",
+            "justMyCode": false
+        },
+        {
+            "name": "Debug Python: With Args",
+            "type": "debugpy",
+            "request" : "launch",
+            "program": "${file}",
+            "args": ["foo", "bar", ] // fill this out
+        },
+        {
+            "name": "Debug Python: No args",
+            "type": "debugpy",
+            "request" : "launch",
+            "program": "${file}",
+        }
+    ]
+}
