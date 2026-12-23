@@ -14,6 +14,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments import AmortizationType
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     Amortization,
     CouponEvent,
     CouponSchedule,
@@ -37,8 +38,10 @@ TERMS = dict(
     effective=START,
     maturity=Date(2031, 1, 15),
     currency="USD",
-    payment_frequency=Frequency.Quarterly,
-    day_count_method=DayCountMethod.Actual360,
+    payment=PaymentConvention(
+        payment_frequency=Frequency.Quarterly,
+        day_count_method=DayCountMethod.Actual360,
+    ),
 )
 
 

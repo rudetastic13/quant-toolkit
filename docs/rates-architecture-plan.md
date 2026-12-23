@@ -118,7 +118,8 @@ Keep the public product constructors small. Put financial formulas in testable f
 | Owner | Decides |
 |---|---|
 | Product (swap, bond, future, swaption) | Pay or receive direction, how legs pair, product checks, funding key |
-| `Leg` | Effective and maturity dates, currency, payment frequency, day count, calendar, roll, stubs, payment delay |
+| `Leg` | Effective, maturity and regular dates, currency and optional funding override. |
+| `Leg.payment` | Frequency, day count, roll, direction, accrual and payment calendars, business-day adjustments and payment delay. |
 | `Leg.coupon` | What a period pays through one `FixedCoupon`, one `FloatingCoupon`, or a `CouponSchedule` of dated events that each wrap one of those |
 | `Leg.principal` | Opening notional, the balance rule (`Amortization`) or dated balances (`NotionalSchedule`), and which balance changes settle in cash (`PrincipalExchange`) |
 | `Leg.observation` | Reset frequency, fixing convention and calendar, lookback, lockout |
@@ -129,7 +130,7 @@ fixed = Leg(
     effective=Date(2026, 1, 15), maturity=Date(2031, 1, 15), currency="USD",
     principal=Principal(1_000_000),
     coupon=FixedCoupon(0.04),
-    payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360,
+    payment=PaymentConvention(payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360),
 )
 floating = fixed.replace(
     coupon=FloatingCoupon(CurveKey.projection("USD", "SOFR"), rate_kind=RateKind.Compounded),

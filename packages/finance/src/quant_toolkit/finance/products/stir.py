@@ -12,7 +12,13 @@ from quant_toolkit.common.object import CommonObject, ValidationResult, serializ
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.enums import RateKind
-from quant_toolkit.finance.instruments.leg import FloatingCoupon, Leg, ObservationConvention, Principal
+from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
+    FloatingCoupon,
+    Leg,
+    ObservationConvention,
+    Principal,
+)
 from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.leg._validation import finite_amount
 from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_name
@@ -179,10 +185,12 @@ class SofrFuture(CommonObject, Priceable):
             maturity=end,
             currency=contract.rate_index.currency,
             principal=Principal(1.0),
-            payment_frequency=Frequency.Once,
-            day_count_method=contract.day_count_method,
-            business_day_convention=BDC.NoAdjustment,
-            pay_calendar="no_holidays",
+            payment=PaymentConvention(
+                payment_frequency=Frequency.Once,
+                day_count_method=contract.day_count_method,
+                bdc_accrual=BDC.NoAdjustment,
+                payment_calendar="no_holidays",
+            ),
             coupon=FloatingCoupon(contract.rate_index, rate_kind=contract.rate_kind),
             observation=ObservationConvention(reset_frequency=Frequency.Daily, calendar="no_holidays"),
         )

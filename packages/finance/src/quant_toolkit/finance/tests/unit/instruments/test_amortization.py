@@ -9,6 +9,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Term
 from quant_toolkit.finance.instruments.enums import AmortizationType, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     Amortization,
     CouponEvent,
     CouponSchedule,
@@ -45,9 +46,11 @@ def _leg(
         effective=EFFECTIVE,
         maturity=MATURITY,
         currency="USD",
-        payment_frequency=Frequency.Annually,
-        day_count_method=DayCountMethod.Actual360,
-        business_day_convention=BDC.ModifiedFollowing,
+        payment=PaymentConvention(
+            payment_frequency=terms.pop("payment_frequency", Frequency.Annually),
+            day_count_method=DayCountMethod.Actual360,
+            bdc_accrual=BDC.ModifiedFollowing,
+        ),
         coupon=coupon,
         principal=Principal(face, amortization=amortization, exchange=exchange),
     )

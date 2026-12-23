@@ -12,7 +12,7 @@ from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, BDC
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.instruments.schedules.amortization import principal_flows
-from quant_toolkit.finance.instruments.schedules.payment_schedule import build_payment_schedule, governing_index
+from quant_toolkit.finance.instruments.schedules.payment_schedule import build_leg_schedules, governing_index
 from quant_toolkit.finance.instruments.enums import MarginTreatment, PrincipalExchange
 from quant_toolkit.finance.pricing.engines.numpy.program import NumpyProgram
 from quant_toolkit.finance.pricing.kernels import CouponTerms, LegSpec, compile_portfolio
@@ -50,10 +50,11 @@ def _market(origin="2026-06-01"):
 
 
 def _annual_schedule(years=4, build_obs=False):
-    return build_payment_schedule(
+    ps, obs = build_leg_schedules(
         Date(2026, 6, 1), Date(2026 + years, 6, 1), Frequency.Annually,
-        ACT360, BDC.ModifiedFollowing, CAL, build_observations=build_obs,
+        ACT360, BDC.ModifiedFollowing, CAL, build_observations=build_obs, reset_frequency=Frequency.Daily,
     )
+    return (ps, obs) if build_obs else ps
 
 
 class TestFixedStepUpBond(UnitTest):
@@ -97,7 +98,7 @@ class TestParCompoundedSwap(UnitTest):
     def test_par_swap_pv_zero(self):
         mkt, curve = _market()
         fixed_ps = _annual_schedule(4)
-        float_ps = _annual_schedule(4, build_obs=True)
+        float_ps, obs = _annual_schedule(4, build_obs=True)
 
         # par rate from the curve
         df_end = curve.discount_factor(fixed_ps.accrual_ends)
@@ -114,7 +115,7 @@ class TestParCompoundedSwap(UnitTest):
             float_ps,
             _coupon(float_ps, (Date(2026, 6, 1), _compounded())),
             sign=-1.0, discount_curve=CURVE, projection_curve=CURVE,
-            notional=_notional(float_ps), instrument=0,
+            notional=_notional(float_ps), instrument=0, observation_schedule=obs,
         )
         res = NumpyProgram(compile_portfolio([fixed_leg, float_leg])).reprice(mkt)
         # two legs, one instrument -> net PV ~ 0
@@ -126,7 +127,7 @@ class TestParCompoundedSwap(UnitTest):
         # two independent swaps in one compiled portfolio -> two instrument PVs
         mkt, curve = _market()
         fixed_ps = _annual_schedule(4)
-        float_ps = _annual_schedule(4, build_obs=True)
+        float_ps, obs = _annual_schedule(4, build_obs=True)
         df_end = curve.discount_factor(fixed_ps.accrual_ends)
         par = (1.0 - float(df_end[-1])) / float(np.sum(fixed_ps.period_fracs * df_end))
 
@@ -135,7 +136,7 @@ class TestParCompoundedSwap(UnitTest):
             legs.append(LegSpec(fixed_ps, _coupon(fixed_ps, (Date(2026, 6, 1), _fixed(par))),
                                 1.0, CURVE, None, _notional(fixed_ps), inst))
             legs.append(LegSpec(float_ps, _coupon(float_ps, (Date(2026, 6, 1), _compounded())),
-                                -1.0, CURVE, CURVE, _notional(float_ps), inst))
+                                -1.0, CURVE, CURVE, _notional(float_ps), inst, observation_schedule=obs))
         res = NumpyProgram(compile_portfolio(legs)).reprice(mkt)
         self.assertEqual(res.instrument_pv.shape[0], 2)
         np.testing.assert_allclose(res.instrument_pv, 0.0, atol=1e-8)
@@ -146,14 +147,14 @@ class TestPiecewiseSwitches(UnitTest):
     def test_fixed_compounded_fixed(self):
         # one leg: y1 fixed, y2-3 compounded SOFR, y4 fixed — arbitrary switches
         mkt, _ = _market()
-        ps = _annual_schedule(4, build_obs=True)
+        ps, obs = _annual_schedule(4, build_obs=True)
         coupon = _coupon(
             ps,
             (Date(2026, 6, 1), _fixed(0.035)),
             (Date(2027, 6, 1), _compounded()),
             (Date(2029, 6, 1), _fixed(0.05)),
         )
-        leg = LegSpec(ps, coupon, 1.0, CURVE, CURVE, _notional(ps), 0)
+        leg = LegSpec(ps, coupon, 1.0, CURVE, CURVE, _notional(ps), 0, observation_schedule=obs)
         ki = compile_portfolio([leg])
         np.testing.assert_array_equal(
             ki.rate_kind,
@@ -175,9 +176,9 @@ class TestOptionalBounds(UnitTest):
 
 
     def _compile_with(self, *, index_floor, cap, floor):
-        ps = _annual_schedule(2, build_obs=True)
+        ps, obs = _annual_schedule(2, build_obs=True)
         row = _compounded(index_floor=index_floor, cap=cap, floor=floor)
-        leg = LegSpec(ps, _coupon(ps, (Date(2026, 6, 1), row)), 1.0, CURVE, CURVE, _notional(ps), 0)
+        leg = LegSpec(ps, _coupon(ps, (Date(2026, 6, 1), row)), 1.0, CURVE, CURVE, _notional(ps), 0, observation_schedule=obs)
         return compile_portfolio([leg])
 
     def test_sentinels_pass_through(self):

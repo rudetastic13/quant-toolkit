@@ -6,6 +6,7 @@ from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     CouponEvent,
     CouponSchedule,
     FixedCoupon,
@@ -16,7 +17,7 @@ from quant_toolkit.finance.instruments.leg import (
     RateKind,
 )
 from quant_toolkit.finance.products import FixedFloatSwap
-from quant_toolkit.finance.instruments.schedules import build_payment_schedule
+from quant_toolkit.finance.instruments.schedules import build_leg_schedules
 from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle
 from quant_toolkit.finance.pricing.kernels import compile_portfolio
 from quant_toolkit.finance.pricing.pricers.legs import leg_spec
@@ -64,44 +65,46 @@ class TestLookbackStyleReachesTheGrid(UnitTest):
             maturity=MATURITY,
             currency="USD",
             principal=Principal(1e6),
-            payment_frequency=Frequency.Quarterly,
-            day_count_method=DayCountMethod.Actual360,
+            payment=PaymentConvention(
+                payment_frequency=Frequency.Quarterly,
+                day_count_method=DayCountMethod.Actual360,
+            ),
             coupon=FloatingCoupon(SOFR if reset is Frequency.Daily else TERM_SOFR, rate_kind=RateKind.Compounded),
             observation=ObservationConvention(
                 reset_frequency=reset, lookback_style=None if style is None else LookbackStyle[style]
             ),
         )
         leg.validate()
-        return leg_spec(leg, 1.0, "USD.STDCSA", str(leg.rate_index), 0).schedule
+        return leg_spec(leg, 1.0, "USD.STDCSA", str(leg.rate_index), 0).observation_schedule
 
     def test_the_style_is_derived_from_the_reset_grid_when_not_given(self):
         term = self._schedule(None)  # monthly fixings: whole sub-period
         shift = self._schedule("ObservationShift")
-        np.testing.assert_array_equal(term.obs_fixing_starts, shift.obs_fixing_starts)
-        np.testing.assert_array_equal(term.obs_fixing_ends, shift.obs_fixing_ends)
-        self.assertEqual(term.obs_fixing_ends[0], Date(2026, 2, 15).to_numpy())
+        np.testing.assert_array_equal(term.fixing_starts, shift.fixing_starts)
+        np.testing.assert_array_equal(term.fixing_ends, shift.fixing_ends)
+        self.assertEqual(term.fixing_ends[0], Date(2026, 2, 15).to_numpy())
         daily = self._schedule(None, reset=Frequency.Daily)  # daily fixings: the overnight print
         lookback = self._schedule("Lookback", reset=Frequency.Daily)
-        np.testing.assert_array_equal(daily.obs_fixing_ends, lookback.obs_fixing_ends)
-        self.assertEqual((daily.obs_fixing_ends[0] - daily.obs_fixing_starts[0]).astype(int), 1)
+        np.testing.assert_array_equal(daily.fixing_ends, lookback.fixing_ends)
+        self.assertEqual((daily.fixing_ends[0] - daily.fixing_starts[0]).astype(int), 1)
 
     def test_observation_shift_reads_the_whole_sub_period(self):
         ps = self._schedule("ObservationShift")
-        self.assertEqual(ps.obs_weights.size, 60)  # 20 quarters x 3 months
-        self.assertEqual(ps.obs_fixing_starts[0], EFFECTIVE.to_numpy())
-        self.assertEqual(ps.obs_fixing_ends[0], Date(2026, 2, 15).to_numpy())
+        self.assertEqual(ps.weights.size, 60)  # 20 quarters x 3 months
+        self.assertEqual(ps.fixing_starts[0], EFFECTIVE.to_numpy())
+        self.assertEqual(ps.fixing_ends[0], Date(2026, 2, 15).to_numpy())
 
     def test_isda_lookback_on_a_term_grid_reads_the_whole_sub_period(self):
         ps = self._schedule("Lookback")
-        self.assertEqual(ps.obs_fixing_starts[0], EFFECTIVE.to_numpy())
+        self.assertEqual(ps.fixing_starts[0], EFFECTIVE.to_numpy())
         # the month's rate, not an overnight; the Sunday boundary (Feb 15) reads Friday's fixing, as ISDA Lookback rolls it
-        self.assertEqual(ps.obs_fixing_ends[0], Date(2026, 2, 13).to_numpy())
-        inside = np.diff(ps.obs_fixing_starts) > np.timedelta64(0, "D")
-        np.testing.assert_array_equal(ps.obs_fixing_ends[:-1][inside], ps.obs_fixing_starts[1:][inside])  # windows tile
+        self.assertEqual(ps.fixing_ends[0], Date(2026, 2, 13).to_numpy())
+        inside = np.diff(ps.fixing_starts) > np.timedelta64(0, "D")
+        np.testing.assert_array_equal(ps.fixing_ends[:-1][inside], ps.fixing_starts[1:][inside])  # windows tile
 
     def test_isda_lookback_on_a_daily_grid_still_reads_an_overnight(self):
         ps = self._schedule("Lookback", reset=Frequency.Daily)
-        self.assertEqual((ps.obs_fixing_ends[0] - ps.obs_fixing_starts[0]).astype(int), 1)
+        self.assertEqual((ps.fixing_ends[0] - ps.fixing_starts[0]).astype(int), 1)
 
 
 class TestOnePeriodLegWithDailyFixings(UnitTest):
@@ -109,7 +112,7 @@ class TestOnePeriodLegWithDailyFixings(UnitTest):
 
     def test_once_plus_daily_reset_builds_the_full_fixing_grid(self):
         start, end = Date(2026, 9, 16), Date(2026, 12, 16)
-        ps = build_payment_schedule(
+        ps, obs = build_leg_schedules(
             start,
             end,
             Frequency.Once,
@@ -120,4 +123,4 @@ class TestOnePeriodLegWithDailyFixings(UnitTest):
             build_observations=True,
         )
         self.assertEqual(ps.n_periods, 1)
-        self.assertEqual(ps.obs_weights.size, int(np.busday_count(start.to_numpy(), end.to_numpy())))
+        self.assertEqual(obs.weights.size, int(np.busday_count(start.to_numpy(), end.to_numpy())))

@@ -13,17 +13,17 @@ from quant_toolkit.finance.instruments.enums import AmortizationType, MarginTrea
 from quant_toolkit.finance.instruments.leg import CouponSchedule, FixedCoupon, Leg, NotionalSchedule
 from quant_toolkit.finance.instruments.leg.coupon import Coupon
 from quant_toolkit.finance.instruments.priceable import pricer_registry
-from quant_toolkit.finance.instruments.resolver import funding_curve_name
 from quant_toolkit.finance.products import BasisSwap, Deposit, FixedFloatSwap, Fra
 from quant_toolkit.finance.instruments.schedules.amortization import (
     dated_balances,
     generated_balances,
     principal_flows,
 )
+from quant_toolkit.finance.instruments.schedules.observation import ObservationSchedule
 from quant_toolkit.finance.instruments.schedules.payment_schedule import (
     PaymentSchedule,
     align_anchors,
-    build_payment_schedule,
+    build_leg_schedules,
     governing_index,
 )
 from quant_toolkit.finance.pricing.engines import select_backend
@@ -91,11 +91,13 @@ def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str |
     coupon = leg.coupon
     rules = [event.coupon for event in coupon.events] if isinstance(coupon, CouponSchedule) else [coupon]
     floating = any(rule.rate_kind.is_floating for rule in rules)
-    schedule = _leg_schedule(leg, rules, floating)
+    schedule, observations = _leg_schedules(leg, floating)
     starts = schedule.accrual_starts
     if isinstance(coupon, CouponSchedule):
         anchors = np.array([event.start_date.to_numpy() for event in coupon.events], dtype="datetime64[D]")
-        anchors = align_anchors(anchors, schedule, leg.business_day_convention, leg.pay_calendar, path="coupon.events")
+        anchors = align_anchors(
+            anchors, schedule, leg.payment.bdc_accrual, leg.payment.accrual_calendar, path="coupon.events"
+        )
         governing = governing_index(anchors, starts)
     else:
         anchors = starts[:1]  # one rule governs every period; level pay still needs an anchor
@@ -104,7 +106,8 @@ def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str |
     balances = _leg_balances(leg, schedule, anchors, rules)
     dates, amounts = principal_flows(schedule, balances, leg.principal.exchange)
     return LegSpec(
-        schedule=schedule,
+        payment_schedule=schedule,
+        observation_schedule=observations,
         coupon=CouponTerms.from_events(rows, governing),
         sign=sign,
         discount_curve=discount_curve,
@@ -131,25 +134,28 @@ def _coupon_row(coupon: Coupon) -> CouponRow:
     )
 
 
-def _leg_schedule(leg: Leg, rules: Sequence[Coupon], floating: bool) -> PaymentSchedule:
+def _leg_schedules(leg: Leg, floating: bool) -> tuple[PaymentSchedule, ObservationSchedule | None]:
     """Accrual, payment, reset and observation grids from the leg and its observation terms."""
     observation = leg.observation
-    return build_payment_schedule(
+    payment = leg.payment
+    return build_leg_schedules(
         effective=leg.effective,
         maturity=leg.maturity,
-        frequency=leg.payment_frequency,
-        day_count_method=leg.day_count_method,
-        bdc=leg.business_day_convention,
-        calendar=leg.pay_calendar,
-        roll=leg.roll_convention,
-        direction=leg.direction,
-        payment_delay=leg.payment_delay,
+        frequency=payment.payment_frequency,
+        day_count_method=payment.day_count_method,
+        bdc=payment.bdc_accrual,
+        calendar=payment.accrual_calendar,
+        roll=payment.roll_convention,
+        direction=payment.direction,
+        payment_delay=payment.payment_delay,
+        payment_calendar=payment.payment_calendar,
+        bdc_pay=payment.bdc_pay,
         first_regular=leg.first_regular_accrual_date,
         last_regular=leg.last_regular_accrual_date,
         reset_frequency=observation.reset_frequency if floating else None,
         fixing_type=observation.fixing_type,
-        build_observations=any(rule.rate_kind.needs_observation_grid for rule in rules),
-        observation_calendar=observation.calendar,
+        build_observations=floating,
+        observation_calendar=observation.calendar if floating else None,
         rate_lookback=_business_days(observation.lookback),
         rate_lockout=_business_days(observation.lockout),
         lookback_style=observation.lookback_style,
@@ -164,7 +170,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
     if isinstance(rule, NotionalSchedule):
         dates = np.array([event.start_date.to_numpy() for event in rule.events], dtype="datetime64[D]")
         dates = align_anchors(
-            dates, schedule, leg.business_day_convention, leg.pay_calendar, path="principal.amortization.events"
+            dates, schedule, leg.payment.bdc_accrual, leg.payment.accrual_calendar, path="principal.amortization.events"
         )
         values = np.array([float(event.notional) for event in rule.events])
         return dated_balances(dates, values, face, schedule.accrual_starts)
@@ -202,8 +208,8 @@ class LegPricer:
         for index, instrument in enumerate(instruments):
             if isinstance(instrument, BasisSwap):
                 spread_legs.append(len(legs) + (1 if instrument.spread_on == "pay" else 0))
-            discount = funding_curve_name(instrument.currency, instrument.funding_id)
             for leg, sign in instrument.legs:
+                discount = leg.discount_curve_name(instrument.funding_id)
                 legs.append(leg_spec(leg, sign, discount, projection_curve_name(leg), index))
         return PricingProgram(
             inputs=compile_portfolio(legs),

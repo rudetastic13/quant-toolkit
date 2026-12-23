@@ -7,14 +7,10 @@ A floating or fixed leg needs two date grids. They are separate objects and the 
 | `PaymentSchedule` | When does interest accrue and when is it paid? | accrual period |
 | `ObservationSchedule` | Which rate(s) are read for each accrual period, and with what weight? | fixing (one or more per accrual period) |
 
-The two are joined by `offsets`: `offsets[p]` is the index of the first observation row of accrual period `p`; the
-period ends where the next one begins (or at the last row). Fixed legs have no observation schedule.
-
-> **Status.** The split is not built yet. Today both live in `PaymentSchedule`: the observation rows are
-> `PaymentSchedule.observations` (an `ObservationGrid`, built by `build_payment_schedule(..., build_observations=True)`)
-> and single-fixing windows are `reset_starts` / `reset_ends`. The examples below run against that API. After the split
-> `reset_*` becomes `fixing_*` and the grid becomes `ObservationSchedule`; the dates in the examples do not change.
-> See [Planned changes](#planned-changes).
+The two schedules are siblings on `LegSpec`. Its `observation_offsets[p]` gives the first observation row for
+accrual period `p`. The last period ends at `observation_schedule.n_obs`. Fixed legs have neither observations
+nor offsets. `build_leg_schedules(...)` returns the two schedules together. Use `build_payment_schedule(...)`
+when only accruals and payments are needed.
 
 ## PaymentSchedule
 
@@ -24,11 +20,20 @@ Arrays, one entry per accrual period (N periods):
 |---|---|---|
 | `accrual_starts`, `accrual_ends` | `datetime64[D]` | Accrual period (ISDA: Calculation Period), business-day adjusted. |
 | `payment_dates` | `datetime64[D]` | Accrual end, adjusted, plus `payment_delay`. |
+| `is_stub` | `bool` | Explicit front or back stub, aligned with the surviving accrual periods. |
 | `period_fracs` | `float64` | Day count fraction of the accrual period under the leg's day count. |
 
 Built by `build_payment_schedule(effective, maturity, frequency, day_count_method, bdc, calendar, ...)`. Optional
 arguments: `roll`, `direction`, `first_regular` / `last_regular` (stubs), `payment_delay`, `adjust_endpoints`.
-Notional is contract data on the leg, not part of the schedule.
+The generator works backward unless only the first regular date is supplied, or an explicit direction overrides it.
+Only a regular date distinct from the corresponding endpoint marks an explicit stub. Inferred short periods remain
+untagged. If adjustment collapses a period to zero days, its flag disappears with it.
+
+`bdc` and `calendar` govern accrual boundaries, day counts and event alignment. Each payment starts from the adjusted
+accrual end. Apply `bdc_pay` on `payment_calendar` before the delay. Each omitted rule inherits its accrual counterpart.
+For example, use `BDC.NoAdjustment` with `"all_days"` for unadjusted accruals and `BDC.Following` with
+`"no_holidays"` to settle on weekdays. Fixings use the observation calendar or fall back to the accrual calendar.
+Treat schedule arrays as read-only since payment dates and reset windows can share storage with accrual boundaries.
 
 Used by: the compiler (payment dates, period fractions, accrual windows), the notional profile
 (`amortization.py`), and the observation builder (accrual boundaries).
@@ -38,7 +43,7 @@ Used by: the compiler (payment dates, period fractions, accrual windows), the no
 ```python
 from quant_toolkit.finance.dates import Date, Term, Frequency, DayCountMethod, BDC, Roll
 from quant_toolkit.finance.dates.enums import FixingType
-from quant_toolkit.finance.instruments.schedules import build_payment_schedule
+from quant_toolkit.finance.instruments.schedules import build_leg_schedules, build_payment_schedule, observation_offsets
 from quant_toolkit.finance.instruments.schedules.observation import LookbackStyle
 
 A360 = DayCountMethod.Actual360
@@ -95,14 +100,13 @@ show(ps)
 
 ## ObservationSchedule
 
-Arrays, one entry per observation row (M rows over all N accrual periods), plus `offsets` (N):
+Arrays, one entry per observation row (M rows over all N accrual periods).
 
 | Field | Meaning | ISDA term |
 |---|---|---|
 | `interest_starts`, `interest_ends` | The days the row accrues interest for. The rows of a period tile it exactly. | Calculation Period, split at each Applicable Business Day |
 | `fixing_starts`, `fixing_ends` | The window the rate is read from. | the Observation Day's rate, after Lookback / Observation Period Shift / Lockout |
 | `weights` | Day count fraction applied to the row's rate. | the `n_i / N` factor |
-| `offsets` | First row of each accrual period. | |
 
 Interest and fixing windows are equal until Lookback, Observation Period Shift or Lockout moves the fixing window.
 A day that is not an Applicable Business Day takes the rate of the preceding business day, so a Friday row spans
@@ -134,9 +138,9 @@ A helper that prints the observation rows of one period, Wed 10 Jun to Wed 24 Ju
 
 ```python
 def obs(title, eff, mat, freq=Frequency.Once, **kw):
-    ps = build_payment_schedule(eff, mat, freq, A360, BDC.Following, "no_holidays", build_observations=True, **kw)
-    g = ps.observations
-    print(f"{title}: rows={g.n_obs} offsets={g.offsets.tolist()} sum(w)={g.weights.sum():.6f}")
+    ps, g = build_leg_schedules(eff, mat, freq, A360, BDC.Following, "no_holidays", **kw)
+    offsets = observation_offsets(ps.accrual_starts, g.interest_starts)
+    print(f"{title}: rows={g.n_obs} offsets={offsets.tolist()} sum(w)={g.weights.sum():.6f}")
     for i in range(g.n_obs):
         print(g.interest_starts[i], g.interest_ends[i], "|", g.fixing_starts[i], g.fixing_ends[i], "|", f"{g.weights[i]:.6f}")
 
@@ -247,11 +251,11 @@ accrual period. With `reset_frequency` unset or equal to the payment frequency:
 
 ```python
 for ft in (FixingType.Arrears, FixingType.Advance):
-    ps = build_payment_schedule(Date(2026, 1, 15), Date(2026, 7, 15), Frequency.Quarterly, A360,
+    ps, g = build_leg_schedules(Date(2026, 1, 15), Date(2026, 7, 15), Frequency.Quarterly, A360,
                                 BDC.Following, "no_holidays", fixing_type=ft)
     print(ft.name)
     for i in range(ps.n_periods):
-        print(" ", ps.accrual_starts[i], ps.accrual_ends[i], "<-", ps.reset_starts[i], ps.reset_ends[i])
+        print(" ", ps.accrual_starts[i], ps.accrual_ends[i], "<-", g.fixing_starts[i], g.fixing_ends[i])
 ```
 ```
 Arrears
@@ -268,10 +272,10 @@ When the rate is held across several payment periods (pay monthly, reset quarter
 the enclosing fixing window:
 
 ```python
-ps = build_payment_schedule(Date(2026, 1, 15), Date(2026, 7, 15), Frequency.Monthly, A360,
+ps, g = build_leg_schedules(Date(2026, 1, 15), Date(2026, 7, 15), Frequency.Monthly, A360,
                             BDC.Following, "no_holidays", reset_frequency=Frequency.Quarterly)
 for i in range(ps.n_periods):
-    print(" ", ps.accrual_starts[i], ps.accrual_ends[i], "<-", ps.reset_starts[i], ps.reset_ends[i])
+    print(" ", ps.accrual_starts[i], ps.accrual_ends[i], "<-", g.fixing_starts[i], g.fixing_ends[i])
 ```
 ```
   2026-01-15 2026-02-16 <- 2026-01-15 2026-04-15
@@ -295,28 +299,15 @@ Faster with `FixingType.Advance` is not implemented and raises `NotImplementedEr
 
 ## Planned changes
 
-1. **Split the types.** `PaymentSchedule` keeps only the four accrual/payment arrays. `ObservationSchedule` replaces
-   `ObservationGrid` and absorbs `reset_starts` / `reset_ends` (one row per period for the single-fixing case, with
-   fixing dates equal to the accrual dates under Arrears). `leg.payment_schedule()` and `leg.observation_schedule()`
-   build them.
-2. **Generation parameters on the payment schedule.** The observation builder regenerates a reset grid for term
-   sub-periods and slower resets. That needs `effective`, `maturity`, `roll`, `direction`, the first/last regular
-   dates and the protected endpoints, which cannot be recovered from adjusted dates. The payment schedule keeps them
-   as one `spec` value so both schedules are built from the same inputs.
-3. **One grid-generation helper** replacing the three copies of generate-and-adjust.
-4. **Zero-length periods.** If two boundaries adjust to the same date (Saturday and Sunday under `Following`), the
-   builder today keeps a period of zero length, and the compounding kernel needs at least one fixing per period.
-   Drop consecutive duplicate boundaries after adjustment and require non-decreasing boundaries.
-5. **`mergeable` per period.** A period whose fixing windows are contiguous and whose weights equal the Act/360
+1. **One grid-generation helper** replacing the three copies of generate-and-adjust.
+2. **`mergeable` per period.** A period whose fixing windows are contiguous and whose weights equal the Act/360
    projection length of each window telescopes to `DF(start) / DF(end)`. That covers daily OIS Compounding, Observation
    Period Shift and term sub-periods, and excludes Lookback with a shift, Lockout and repeated windows. The engine may
    collapse the future rows of a mergeable period to one row when the coupon has no per-fixing index floor or
    inclusive spread. Past fixings stay as rows.
-6. **Accrual and payment adjustments separate** (`accrual_bdc` / `payment_bdc`, `accrual_calendar` /
-   `payment_calendar`), needed for Treasuries (unadjusted accrual, payment on the next business day).
-7. **Fixing calendar and day count from the index** instead of the accrual calendar and the leg's day count. The
+3. **Fixing calendar and day count from the index** instead of the accrual calendar and the leg's day count. The
    engines project over Act/360, so the builder should reject any other fixing day count until the engines carry a
    per-fixing projection length.
-8. **SOFR conventions as data.** `definitions.py` registers every SOFR calendar as `no_holidays` with no payment delay.
+4. **SOFR conventions as data.** `definitions.py` registers every SOFR calendar as `no_holidays` with no payment delay.
    The correct calendar (SIFMA, Fed or USGS) and payment lag (1 or 2 business days) are not confirmed by the ARRC
    documents read so far; settle them from the ISDA definitions or the CCP rulebooks.

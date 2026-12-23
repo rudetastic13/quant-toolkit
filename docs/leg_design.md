@@ -21,6 +21,7 @@ flowchart LR
     Principal[Principal] --> Leg
     Terms[Amortization rule or dated balances] --> Principal
     Exchange[Exchange instructions] --> Principal
+    Pay[Payment convention] --> Leg
     Obs[Observation convention] --> Leg
     Leg -->|leg_spec| LegSpec --> KernelInputs --> Engines
     Payment[Known fee or premium] --> Discount[Discount by currency and funding ID]
@@ -29,7 +30,8 @@ flowchart LR
 | Owner | Contractual responsibility |
 | --- | --- |
 | Product | Pay or receive direction, leg pairing, product-specific checks and funding convention. Validates its legs. A swaption takes its direction and single strike from the underlying swap. |
-| `Leg` | Effective and maturity dates, currency, payment frequency, day count, calendar, roll, stubs and delays. Checks that the components work together. |
+| `Leg` | Effective, maturity and regular dates, currency and optional funding override. |
+| `Leg.payment` | Frequency, day count, roll, direction, accrual and payment calendars, business-day adjustments and payment delay. |
 | `Leg.coupon` | One `FixedCoupon`, `FloatingCoupon` or `CouponSchedule`. A single rule follows the effective date. Dated events retain their anchors when the leg moves. |
 | `Leg.observation` | Reset frequency, fixing convention and calendar, lookback style, lookback and lockout across floating segments. |
 | `Leg.principal` | Unsigned opening notional, an `Amortization` rule or `NotionalSchedule`, and `PrincipalExchange`. The opening amount applies until the first scheduled change. |
@@ -39,6 +41,9 @@ Contractual terms live in `instruments`, date and balance calculations in `instr
 and the mapping to `LegSpec` in pricing. A product with different contractual checks or exercise
 rights merits its own class. To change a coupon or amortization pattern, supply the
 corresponding terms on the leg.
+
+The leg's `funding_id` overrides product funding. With no override, products default to `STDCSA`.
+Pricing and calibration resolve the key in the leg currency.
 
 ## Build and edit a leg
 
@@ -50,7 +55,7 @@ from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments import AmortizationType, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
     Amortization, CouponEvent, CouponSchedule, FixedCoupon, FloatingCoupon, Leg,
-    NotionalEvent, NotionalSchedule, ObservationConvention, Principal, RateKind,
+    NotionalEvent, NotionalSchedule, ObservationConvention, PaymentConvention, Principal, RateKind,
 )
 from quant_toolkit.finance.products import FixedFloatSwap
 
@@ -58,7 +63,7 @@ start = Date(2026, 1, 15)
 step = Date(2028, 1, 15)
 fixed = Leg(
     effective=start, maturity=Date(2031, 1, 15), currency="USD", principal=Principal(1e6),
-    payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360,
+    payment=PaymentConvention(payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360),
     coupon=FixedCoupon(0.04),
 )
 floating = fixed.replace(
@@ -167,7 +172,8 @@ exercise decision until the obligation is known.
 
 Save legs and products directly. Documents carry authored terms only: a curve key is stored as text
 and restored as a `CurveKey`, and no derived classification or pricing grid is persisted. The
-composed products started their schemas at version 1 when they replaced the flat leg; the
+version 1 fixtures for legs and enclosing products were refreshed for `PaymentConvention`.
+Older flat payment fields must be moved into `payment` before loading those documents. The
 [shared serializer and versioning rules](../packages/common/src/quant_toolkit/common/object/README.md)
 govern every later change.
 

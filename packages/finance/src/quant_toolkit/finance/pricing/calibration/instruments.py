@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from copy import copy
+from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cached_property
 from typing import Callable, ClassVar, Protocol, Sequence, runtime_checkable
@@ -138,21 +139,23 @@ class _SwapQuote:
 
     @property
     def discount_keys(self) -> tuple[str, ...]:
-        return (funding_curve_name(self.swap.currency, self.swap.funding_id),)
+        return tuple(dict.fromkeys(leg.discount_curve_name(self.swap.funding_id) for leg, _ in self.swap.legs))
 
     @cached_property
     def _specs(self) -> tuple[LegSpec, ...]:
-        discount = self.discount_keys[0]
-        return tuple(leg_spec(leg, sign, discount, projection_curve_name(leg), 0) for leg, sign in self.swap.legs)
+        return tuple(
+            leg_spec(leg, sign, leg.discount_curve_name(self.swap.funding_id), projection_curve_name(leg), 0)
+            for leg, sign in self.swap.legs
+        )
 
     @cached_property
     def pillar_date(self) -> np.datetime64:
         """Last payment or observation end across both legs."""
-        last = max(spec.schedule.payment_dates.max() for spec in self._specs)
+        last = max(spec.payment_schedule.payment_dates.max() for spec in self._specs)
         for spec in self._specs:
-            ends = spec.schedule.obs_fixing_ends
-            if ends is not None and ends.size:
-                last = max(last, ends.max())
+            obs = spec.observation_schedule
+            if obs is not None and obs.n_obs:
+                last = max(last, obs.fixing_ends.max())
         return last
 
     @cached_property
@@ -167,7 +170,11 @@ def compile_swap_quotes(helpers: Sequence[_SwapQuote]) -> PricingProgram:
     for i, helper in enumerate(helpers):
         if isinstance(helper.swap, BasisSwap):
             spread_legs.append(len(legs) + int(helper.swap.spread_on == "pay"))
-        legs.extend(replace(spec, instrument=i) for spec in helper._specs)
+        for spec in helper._specs:
+            # Reindex a shallow copy without recomputing its schedule offsets.
+            indexed = copy(spec)
+            indexed.instrument = i
+            legs.append(indexed)
     return PricingProgram(compile_portfolio(legs), spread_legs=tuple(spread_legs))
 
 

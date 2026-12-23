@@ -22,8 +22,19 @@
       },
       "exchange": "Unused"
     },
-    "payment_frequency": "Annually",
-    "day_count_method": "Actual360",
+    "payment": {
+      "__type__": "PaymentConvention",
+      "__version__": 1,
+      "payment_frequency": "Annually",
+      "day_count_method": "Actual360",
+      "accrual_calendar": "no_holidays",
+      "bdc_accrual": "ModifiedFollowing",
+      "payment_calendar": "no_holidays",
+      "bdc_pay": null,
+      "roll_convention": "Empty",
+      "direction": null,
+      "payment_delay": null
+    },
     "coupon": {
       "__type__": "FixedCoupon",
       "__version__": 1,
@@ -39,11 +50,7 @@
       "lockout": null,
       "lookback_style": null
     },
-    "business_day_convention": "ModifiedFollowing",
-    "roll_convention": "Empty",
-    "direction": "Forward",
-    "pay_calendar": "no_holidays",
-    "payment_delay": null,
+    "funding_id": null,
     "first_regular_accrual_date": null,
     "last_regular_accrual_date": null
   },
@@ -68,8 +75,19 @@
       },
       "exchange": "Unused"
     },
-    "payment_frequency": "Annually",
-    "day_count_method": "Actual360",
+    "payment": {
+      "__type__": "PaymentConvention",
+      "__version__": 1,
+      "payment_frequency": "Annually",
+      "day_count_method": "Actual360",
+      "accrual_calendar": "no_holidays",
+      "bdc_accrual": "ModifiedFollowing",
+      "payment_calendar": "no_holidays",
+      "bdc_pay": null,
+      "roll_convention": "Empty",
+      "direction": null,
+      "payment_delay": null
+    },
     "coupon": {
       "__type__": "FloatingCoupon",
       "__version__": 1,
@@ -91,11 +109,7 @@
       "lockout": null,
       "lookback_style": null
     },
-    "business_day_convention": "ModifiedFollowing",
-    "roll_convention": "Empty",
-    "direction": "Forward",
-    "pay_calendar": "no_holidays",
-    "payment_delay": null,
+    "funding_id": null,
     "first_regular_accrual_date": null,
     "last_regular_accrual_date": null
   },

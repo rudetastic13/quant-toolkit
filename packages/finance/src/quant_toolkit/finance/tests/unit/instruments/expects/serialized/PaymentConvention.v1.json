@@ -1,0 +1,13 @@
+{
+  "__type__": "PaymentConvention",
+  "__version__": 1,
+  "payment_frequency": "Quarterly",
+  "day_count_method": "Actual360",
+  "accrual_calendar": "no_holidays",
+  "bdc_accrual": "NoAdjustment",
+  "payment_calendar": null,
+  "bdc_pay": null,
+  "roll_convention": "Empty",
+  "direction": null,
+  "payment_delay": null
+}

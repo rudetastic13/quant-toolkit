@@ -6,8 +6,9 @@ Product-level parity with the retired CommonInstrument path was established when
 moved onto Leg (leg migration stage 3).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
+
 
 import numpy as np
 
@@ -17,6 +18,7 @@ from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Te
 from quant_toolkit.finance.dates.enums import FixingType
 from quant_toolkit.finance.instruments.enums import AmortizationType, MarginTreatment, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     Amortization,
     CouponEvent,
     CouponSchedule,
@@ -48,9 +50,11 @@ TERMS = dict(
     effective=START,
     maturity=END,
     currency="USD",
-    payment_frequency=Frequency.Quarterly,
-    day_count_method=DayCountMethod.Actual360,
-    business_day_convention=BDC.ModifiedFollowing,
+    payment=PaymentConvention(
+        payment_frequency=Frequency.Quarterly,
+        day_count_method=DayCountMethod.Actual360,
+        bdc_accrual=BDC.ModifiedFollowing,
+    ),
 )
 DAILY = ObservationConvention(reset_frequency=Frequency.Daily, lookback=Term.from_str("2BD"))
 
@@ -64,7 +68,7 @@ def _shapes() -> dict[str, Leg]:
         "fixed bullet": fixed,
         "fixed with stubs and delay": fixed.replace(
             first_regular_accrual_date=Date(2026, 3, 15),
-            payment_delay=Term.from_str("2BD"),
+            payment=replace(TERMS["payment"], payment_delay=Term.from_str("2BD")),
         ),
         "compounded SOFR": fixed.replace(coupon=compounded, observation=DAILY),
         "compounded exclusive margin": fixed.replace(
@@ -79,7 +83,7 @@ def _shapes() -> dict[str, Leg]:
         ),
         "term float": fixed.replace(coupon=FloatingCoupon(TERM_SOFR, spread=0.0015)),
         "term float in advance, slower reset": fixed.replace(
-            payment_frequency=Frequency.Monthly,
+            payment=replace(TERMS["payment"], payment_frequency=Frequency.Monthly),
             coupon=FloatingCoupon(TERM_SOFR),
             observation=ObservationConvention(reset_frequency=Frequency.Quarterly, fixing_type=FixingType.Advance),
         ),
@@ -240,6 +244,41 @@ class TestLoweringEveryShape(UnitTest):
 
 
 class TestDirectLoweringResolution(UnitTest):
+    def test_eager_offsets_use_interest_dates_and_survive_lockout(self):
+        shapes = _shapes()
+        fixed = leg_spec(shapes["fixed bullet"], 1.0, FUNDING, None, 0)
+        self.assertIsNone(fixed.observation_schedule)
+        self.assertIsNone(fixed.observation_offsets)
+        for name in ("term float", "compounded SOFR", "compounded exclusive margin"):
+            with self.subTest(name=name):
+                leg = shapes[name]
+                spec = leg_spec(leg, 1.0, FUNDING, projection_curve_name(leg), 0)
+                offsets = spec.observation_offsets
+                starts = spec.payment_schedule.accrual_starts
+                obs = spec.observation_schedule
+                self.assertEqual(offsets.dtype, np.dtype(np.intp))
+                np.testing.assert_array_equal(obs.interest_starts[offsets], starts)
+                if name == "term float":
+                    np.testing.assert_array_equal(offsets, np.arange(len(starts)))
+                else:
+                    # An independent count of the business days preceding each period.
+                    np.testing.assert_array_equal(offsets, np.busday_count(starts[0], starts))
+                    np.testing.assert_array_equal(compile_portfolio([spec]).obs_offsets, offsets)
+                    self.assertIs(spec.observation_offsets, offsets)
+
+    def test_single_fixing_rejects_intra_period_observations(self):
+        shapes = _shapes()
+        term = leg_spec(shapes["term float"], 1.0, FUNDING, str(TERM_SOFR), 0)
+        daily = leg_spec(shapes["compounded SOFR"], 1.0, FUNDING, str(SOFR), 0)
+        with self.assertRaisesRegex(ValueError, "one observation per accrual period"):
+            compile_portfolio([replace(term, observation_schedule=daily.observation_schedule)])
+
+    def test_compounded_leg_requires_observations(self):
+        leg = _shapes()["compounded SOFR"]
+        spec = leg_spec(leg, 1.0, FUNDING, projection_curve_name(leg), 0)
+        with self.assertRaisesRegex(ValueError, "observation schedule"):
+            compile_portfolio([replace(spec, observation_schedule=None)])
+
     def test_fixed_leg_has_no_projection_and_floating_leg_uses_its_own_key(self):
         shapes = _shapes()
         fixed = leg_spec(shapes["fixed bullet"], 1.0, FUNDING, DEFAULT_PROJECTION, 0)
@@ -305,15 +344,15 @@ class TestDirectLoweringGridChecks(UnitTest):
         # Friday. The event governs from that period either way. (The retired CommonInstrument
         # path compared the raw anchor and, under Preceding, started the step one period late.)
         coupon = CouponSchedule((CouponEvent(START, FixedCoupon(0.04)), CouponEvent(STEP, FixedCoupon(0.05))))
-        annual = dict(payment_frequency=Frequency.Annually, coupon=coupon)
+        annual = replace(TERMS["payment"], payment_frequency=Frequency.Annually)
         for bdc in (BDC.ModifiedFollowing, BDC.Preceding):
             with self.subTest(bdc=bdc.name):
-                leg = _shapes()["fixed bullet"].replace(business_day_convention=bdc, **annual)
+                leg = _shapes()["fixed bullet"].replace(payment=replace(annual, bdc_accrual=bdc), coupon=coupon)
                 np.testing.assert_array_equal(_direct(leg).fixed_rate, [0.04, 0.04, 0.05, 0.05])
 
     def test_generated_principal_dates_must_fall_on_the_coupon_grid(self):
         leg = _shapes()["fixed bullet"].replace(
-            payment_frequency=Frequency.Annually,
+            payment=replace(TERMS["payment"], payment_frequency=Frequency.Annually),
             principal=Principal(1e6, amortization=Amortization(AmortizationType.StraightLine, start=Date(2026, 7, 15))),
         )
         with self.assertRaises(ValueError):
