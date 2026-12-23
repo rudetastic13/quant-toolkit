@@ -6,6 +6,8 @@ also serving as the ``USD.STDCSA`` discount curve) and recover the true node DFs
 validation failures, explicit market composition, and that the input market is never mutated.
 """
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 
@@ -77,6 +79,19 @@ class TestCurveCalibrator(UnitTest):
         # Calibrated nodes coincide with the true nodes → compare DFs directly.
         np.testing.assert_allclose(res.zero_curve.dfs, self.true.dfs, atol=1e-9)
         self.assertEqual(res.origin, self.origin)
+
+    def test_global_solve_shares_one_adjoint_per_trial(self):
+        from quant_toolkit.finance.pricing.calibration import batch
+        from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+
+        with (
+            patch.object(batch, "compile_swap_quotes", wraps=batch.compile_swap_quotes) as compile_swaps,
+            patch.object(QuoteJacobian, "evaluate", autospec=True, side_effect=QuoteJacobian.evaluate) as evaluate,
+        ):
+            fit = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base, jacobian=True)
+        compile_swaps.assert_called_once()
+        self.assertEqual(evaluate.call_count, fit.solver_result.iterations)
+        self.assertIs(fit.jacobian, fit.solver_result.residual_jacobian)
 
     def test_residuals_are_zero(self):
         res = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base)

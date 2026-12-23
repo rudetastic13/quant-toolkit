@@ -2,8 +2,8 @@
 
 The calibrator solves ``implied(z) = quote`` for the pillar zero-rates ``z``.  ``J_ij =
 ∂impliedᵢ/∂zⱼ`` is the sensitivity of each calibration instrument's *quoted measure* to each
-pillar.  The numpy ``GlobalSolver`` finite-differences this matrix to drive its solve; here
-we get it **exactly** in one ``jax.jacobian`` pass at the solution.
+pillar. The calibrator supplies analytical derivatives to ``GlobalSolver``. This module
+provides an independent check in one ``jax.jacobian`` pass at the solution.
 
 Why it matters: ``J`` is the change-of-variables between pillar (zero-rate) risk and
 market-quote risk.  By the implicit function theorem on ``implied(z*(q)) = q``, ``dz/dq =

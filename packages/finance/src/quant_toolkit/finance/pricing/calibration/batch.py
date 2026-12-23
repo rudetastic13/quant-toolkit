@@ -23,9 +23,11 @@ from .instruments import (
 class QuoteBatch:
     """Group built-in helpers by calculation and scatter results back into solver order."""
 
-    def __init__(self, helpers: Sequence[CalibrationInstrument]) -> None:
+    def __init__(self, helpers: Sequence[CalibrationInstrument], *, require_quotes: bool = True) -> None:
+        # Risk templates may contain unquoted instruments with NaN market quotes.
+        self.targets = tuple(h.curve for h in helpers)
         self.quotes = np.array([h.quote.value for h in helpers], dtype=np.float64)
-        if not np.isfinite(self.quotes).all():
+        if require_quotes and not np.isfinite(self.quotes).all():
             raise ValueError("calibration requires a finite market quote at every pillar")
 
         swaps, futures = [], []

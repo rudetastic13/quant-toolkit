@@ -317,8 +317,9 @@ and discount keys. The caller's market stays unchanged.
   internally; they are just the intermediate. *Which* PV is zero depends on the discount
   (funding) measure — see `funding_id` below.
 - **Two solvers behind one `Solver` protocol.** `GlobalSolver` solves all nodes at once
-  (scipy `least_squares`, finite-difference Jacobian = bump-and-reprice) and works for any
-  interpolation. `Bootstrapper` solves pillar-by-pillar (`brentq`) and is valid only for
+  with SciPy's `least_squares` and works for any interpolation. Both calibrators supply
+  the analytical Jacobian for built-in quotes. `Bootstrapper` solves pillar-by-pillar
+  (`brentq`) and is valid only for
   *local* interpolators (`Linear` or `Flat` in either space); the calibrator rejects a global
   interpolator up front. Parameterisation is continuously-compounded zero rates at the
   pillars (`DF = exp(-x·t)`), with the origin node pinned at `DF = 1`.
@@ -481,8 +482,14 @@ fed_quotes_by_sofr_rates = joint.jacobian[joint.slices[fed], joint.slices[sofr]]
 
 Each target contributes one owned zero curve. Other market parameters stay fixed.
 The slices follow target order, then pillar date, for both quote rows and parameter
-columns. `jacobian=True` adds two batched repricings per parameter for central
-differences at the solution. Omit it when you only need the fitted `joint.market`.
+columns. Each trial returns implied quotes and derivatives together. For basis swaps,
+the derivative includes both the swap PV and the signed annuity of the quoted leg.
+`jacobian=True` exposes the final solver matrix without extra repricing.
+
+Deposits and FRAs use the curve's log-discount derivatives. Swaps and futures use
+the engine adjoint. If a futures convexity adjustment is a callable, only the
+adjustment is bumped. A custom helper can define its own residual, so a batch
+with such a helper keeps SciPy's numerical solve.
 
 ### 9.3 Tying into a market
 
