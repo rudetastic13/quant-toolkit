@@ -22,7 +22,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Sequence
 
 if TYPE_CHECKING:
+    from quant_toolkit.finance.markets.context import MarketContext
     from quant_toolkit.finance.pricing.pricers.protocol import Pricer, Program
+    from quant_toolkit.finance.pricing.valuation import Valuation
 
 from quant_toolkit.common.object.serializer import Serializable
 from quant_toolkit.common.registry import Registry
@@ -107,6 +109,13 @@ class Priceable(Serializable):
 
     def __call__(self, market, requests: Sequence[PricingRequest] | None = None, **settings):
         return self._compiled_program().price(market, requests, **settings)
+
+    def valuation(self, market: MarketContext) -> Valuation:
+        """Start a lazy valuation of a leg product using its cached program."""
+        program = self._compiled_program()
+        if not hasattr(program, "valuation"):
+            raise NotImplementedError(f"{type(self).__name__} does not support incremental valuation")
+        return program.valuation(market)
 
     def requests(self) -> tuple[str, ...]:
         """Every measure this instrument answers, sorted: what ``instrument(market, requests)`` accepts

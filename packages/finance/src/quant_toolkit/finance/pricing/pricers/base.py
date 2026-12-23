@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import ClassVar, Sequence
+from typing import TYPE_CHECKING, ClassVar, Sequence
 
 import numpy as np
 
@@ -37,6 +37,10 @@ from quant_toolkit.finance.pricing.pricers.protocol import (
 )
 from quant_toolkit.finance.pricing.results import CashflowReport, PricingResult
 from quant_toolkit.finance.pricing.types import Backend
+from quant_toolkit.finance.pricing.valuation import Valuation
+
+if TYPE_CHECKING:
+    from quant_toolkit.finance.markets.context import MarketContext
 
 _GRAPH_MEASURES = frozenset(LEG_GRAPH.measures)
 _BASE_MEASURES = _GRAPH_MEASURES.union(PricingResult.fields)
@@ -86,6 +90,11 @@ class PricingProgram:
     def reprice(self, market, *, backend: Backend | None = None):
         """Raw kernel result (instrument/leg/flow PVs + realized rates)."""
         return self.prepare(market, backend=backend).reprice(market)
+
+    def valuation(self, market: MarketContext) -> Valuation:
+        """Reuse one pricing run across successive requests for this batch."""
+        run = Run(LEG_GRAPH, {"program": self, "market": market, "backend": None})
+        return Valuation(run, _GRAPH_MEASURES)
 
     def price(
         self,

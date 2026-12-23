@@ -1,5 +1,6 @@
 """Pricing layer: market context bundling, compiled kernels, and product pricers."""
 from quant_toolkit.finance.pricing.types import Backend, RateKind
+from quant_toolkit.finance.pricing.valuation import Valuation
 from quant_toolkit.finance.pricing.results import PricingResult, CashflowReport
 
 # NOTE: ``quant_toolkit.finance.pricing.risk`` (Sensitivities) and ``quant_toolkit.finance.pricing.calibration``
@@ -13,6 +14,7 @@ __all__ = [
     "Backend",
     "RateKind",
     "PricingResult",
+    "Valuation",
     "CashflowReport",
     "SwapPricer",
     "FuturesPricer",
