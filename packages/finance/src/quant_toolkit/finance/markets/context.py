@@ -38,7 +38,7 @@ import numpy as np
 
 from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, default_registry
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.markets.curves import DiscountCurve, YieldCurve
+from quant_toolkit.finance.markets.curves import CompositeCurve, DiscountCurve, YieldCurve
 from quant_toolkit.finance.markets.fixings import HistoricalFixings
 from quant_toolkit.finance.markets.yield_curve_group import YieldCurveGroup
 
@@ -420,6 +420,42 @@ class MarketContext(Mapping[str, YieldCurve]):
         if name not in views:
             raise KeyError(f"no curve registered under '{key}'")
         views[name] = views[name].with_historical_fixings(fixings)
+        return self._copy(views)
+
+    def with_atom_params(self, updates: Iterable[tuple[DiscountCurve, FloatArray]]) -> MarketContext:
+        """Apply several parameter blocks in one frozen copy of the market.
+
+        Pass each atom from this market once, paired with its parameter vector.
+        Resolve ownership before a series of scenarios. Each scenario rebuilds
+        shared curves once, including composites used as the base of another curve.
+        """
+        pending: dict[int, tuple[DiscountCurve, FloatArray]] = {}
+        for atom, params in updates:
+            if _components(atom) or id(atom) in pending:
+                raise ValueError("expected distinct curve atoms")
+            pending[id(atom)] = (atom, params)
+        memo: dict[int, DiscountCurve] = {}
+
+        def bind(curve: DiscountCurve) -> DiscountCurve:
+            key = id(curve)
+            if key in memo:
+                return memo[key]
+            new = curve
+            if key in pending:
+                _, params = pending.pop(key)
+                new = curve.with_params(params)
+            elif isinstance(curve, CompositeCurve):
+                new = curve.map_components(bind)
+            memo[key] = new
+            return new
+
+        views = self._views()
+        for name, view in views.items():
+            curve = bind(view.zero_curve)
+            if curve is not view.zero_curve:
+                views[name] = view.with_zero_curve(curve)
+        if pending:
+            raise ValueError("parameter update refers to an atom outside this market")
         return self._copy(views)
 
     def with_params(self, key: str, params: FloatArray) -> MarketContext:
