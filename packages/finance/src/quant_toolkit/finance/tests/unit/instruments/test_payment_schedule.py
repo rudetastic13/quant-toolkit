@@ -3,7 +3,7 @@ import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, Frequency, DayCountMethod, BDC
-from quant_toolkit.finance.instruments.schedules import PaymentSchedule, build_payment_schedule
+from quant_toolkit.finance.instruments.schedules import PaymentSchedule, build_leg_schedules, build_payment_schedule
 from quant_toolkit.finance.instruments.schedules.payment_schedule import adjust_schedule_boundaries
 
 
@@ -53,9 +53,16 @@ class TestBuildPaymentSchedule(UnitTest):
 
     def test_reset_windows_default_to_accrual_windows(self):
         # no reset_frequency (aligned) + Arrears -> governing window IS the accrual window
-        ps = self._build_5y_semi()
-        np.testing.assert_array_equal(ps.reset_starts, ps.accrual_starts)
-        np.testing.assert_array_equal(ps.reset_ends, ps.accrual_ends)
+        ps, obs = build_leg_schedules(
+            Date(2025, 1, 15),
+            Date(2030, 1, 15),
+            Frequency.SemiAnnually,
+            DayCountMethod.Actual360,
+            BDC.NoAdjustment,
+            "no_holidays",
+        )
+        np.testing.assert_array_equal(obs.fixing_starts, ps.accrual_starts)
+        np.testing.assert_array_equal(obs.fixing_ends, ps.accrual_ends)
 
 
 class TestBuildPaymentScheduleQuarterly(UnitTest):
@@ -84,22 +91,20 @@ class TestBuildPaymentScheduleQuarterly(UnitTest):
 
 
 class TestBuildPaymentScheduleResetFrequency(UnitTest):
-
-    def test_faster_reset_without_observations_raises(self):
-        # multiple fixings per period is observation-grid territory, not single-fixing float
-        with self.assertRaises(ValueError):
-            build_payment_schedule(
-                effective=Date(2025, 1, 15),
-                maturity=Date(2026, 1, 15),
-                frequency=Frequency.Quarterly,
-                day_count_method=DayCountMethod.Actual360,
-                bdc=BDC.NoAdjustment,
-                calendar="no_holidays",
-                reset_frequency=Frequency.Monthly,
-            )
+    def test_faster_reset_has_multiple_fixings_per_period(self):
+        ps, obs = build_leg_schedules(
+            Date(2025, 1, 15),
+            Date(2026, 1, 15),
+            Frequency.Quarterly,
+            DayCountMethod.Actual360,
+            BDC.NoAdjustment,
+            "no_holidays",
+            reset_frequency=Frequency.Monthly,
+        )
+        self.assertEqual(obs.n_obs, 3 * ps.n_periods)
 
     def test_same_reset_frequency_gives_accrual_windows(self):
-        ps = build_payment_schedule(
+        ps, obs = build_leg_schedules(
             effective=Date(2025, 1, 15),
             maturity=Date(2026, 1, 15),
             frequency=Frequency.Quarterly,
@@ -108,8 +113,8 @@ class TestBuildPaymentScheduleResetFrequency(UnitTest):
             calendar="no_holidays",
             reset_frequency=Frequency.Quarterly,
         )
-        np.testing.assert_array_equal(ps.reset_starts, ps.accrual_starts)
-        np.testing.assert_array_equal(ps.reset_ends, ps.accrual_ends)
+        np.testing.assert_array_equal(obs.fixing_starts, ps.accrual_starts)
+        np.testing.assert_array_equal(obs.fixing_ends, ps.accrual_ends)
 
 
 class TestBuildPaymentScheduleStubDates(UnitTest):

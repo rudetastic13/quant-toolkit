@@ -27,6 +27,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Roll
 from quant_toolkit.finance.dates.enums import FixingType
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     CouponEvent,
     CouponSchedule,
     FixedCoupon,
@@ -80,13 +81,16 @@ def leg(coupon, payment_frequency: Frequency, observation=ObservationConvention(
         maturity=MATURITY,
         currency="USD",
         principal=Principal(NOTIONAL),
-        day_count_method=DayCountMethod.Actual360,
-        business_day_convention=BDC.ModifiedFollowing,
-        roll_convention=Roll.Empty,
-        pay_calendar="no_holidays",
+        payment=PaymentConvention(
+            payment_frequency=payment_frequency,
+            day_count_method=DayCountMethod.Actual360,
+            bdc_accrual=BDC.ModifiedFollowing,
+            roll_convention=Roll.Empty,
+            payment_calendar="no_holidays",
+        ),
     )
     base.update(fields)
-    built = Leg(coupon=coupon, payment_frequency=payment_frequency, observation=observation, **base)
+    built = Leg(coupon=coupon, observation=observation, **base)
     built.validate()
     return built
 

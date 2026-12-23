@@ -8,7 +8,7 @@ from quant_toolkit.common.object import ValidationException
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments import PrincipalExchange
-from quant_toolkit.finance.instruments.leg import FixedCoupon, Leg, Principal
+from quant_toolkit.finance.instruments.leg import PaymentConvention, FixedCoupon, Leg, Principal
 from quant_toolkit.finance.instruments.payment import Payment
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -62,8 +62,10 @@ class TestPayments(UnitTest):
             maturity=DUE,
             currency="USD",
             principal=Principal(250.0, exchange=PrincipalExchange.Final),
-            payment_frequency=Frequency.Once,
-            day_count_method=DayCountMethod.Actual360,
+            payment=PaymentConvention(
+                payment_frequency=Frequency.Once,
+                day_count_method=DayCountMethod.Actual360,
+            ),
             coupon=FixedCoupon(0.0),
         )
         equivalent.validate()

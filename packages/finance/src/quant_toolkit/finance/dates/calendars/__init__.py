@@ -10,6 +10,8 @@ NoHolidaysCalendar = StaticCalendar(
     holidays=set()
 )
 
+AllDaysCalendar = StaticCalendar(name="all_days", week_mask="1111111", holidays=set())
+
 # rule sets built into the registry, each registered under its own name
 _BUILTIN_RULE_SETS = (US_FED, US_NYSE, US_SIFMA, US_CME_TREASURY_FUTURES)
 
@@ -19,6 +21,7 @@ class Calendars(Singleton):
 
     def __init__(self):
         Calendars._calendars["no_holidays"] = NoHolidaysCalendar
+        Calendars.register(AllDaysCalendar)
         for rule_set in _BUILTIN_RULE_SETS:
             Calendars.register(StaticCalendar.from_rule_set(rule_set))
 

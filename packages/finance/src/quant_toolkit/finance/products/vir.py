@@ -11,10 +11,11 @@ from quant_toolkit.common.object import CommonObject, ValidationResult, serializ
 from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, RateIndex, default_registry
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, Term
 from quant_toolkit.finance.dates.enums.fixing_type import FixingType
-from quant_toolkit.finance.instruments.conventions import frequency_for_tenor
+from quant_toolkit.finance.instruments.conventions import FixedLegConventions, FloatLegConventions, frequency_for_tenor
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 from quant_toolkit.finance.instruments.enums import MarginTreatment, RateKind
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     CouponEvent,
     CouponSchedule,
     FixedCoupon,
@@ -32,12 +33,32 @@ def _use[T](override: T | None, convention: T) -> T:
     return override if override is not None else convention
 
 
+def _payment_convention(
+    terms: FixedLegConventions | FloatLegConventions,
+    frequency: Frequency,
+    day_count: DayCountMethod,
+    delay: Term | None = None,
+) -> PaymentConvention:
+    """Resolve market defaults after applying any index tenor and day count rules."""
+    return PaymentConvention(
+        payment_frequency=frequency,
+        day_count_method=day_count,
+        bdc_accrual=terms.business_day_convention,
+        roll_convention=terms.roll_convention,
+        accrual_calendar=_use(terms.accrual_calendar, terms.pay_calendar),
+        bdc_pay=terms.bdc_pay,
+        direction=terms.direction,
+        payment_calendar=terms.pay_calendar,
+        payment_delay=_use(delay, terms.payment_delay),
+    )
+
+
 def _validate_term_reset(leg: Leg, path: str, result: ValidationResult) -> None:
     """A term fixing currently projects over the entire reset interval."""
     key = leg.rate_index
     if not isinstance(key, CurveKey) or not key.is_projection or key.is_overnight:
         return
-    if not isinstance(leg.observation, ObservationConvention):
+    if not isinstance(leg.observation, ObservationConvention) or not isinstance(leg.payment, PaymentConvention):
         return
     try:
         matches = _use(leg.observation.reset_frequency, leg.payment_frequency) == frequency_for_tenor(key.tenor)
@@ -132,21 +153,21 @@ class FixedFloatSwap(CommonObject, Priceable):
                 maturity=maturity,
                 currency=key.currency,
                 principal=Principal(abs(float(notional))),
-                payment_frequency=_use(fixed_frequency, fixed_conv.payment_frequency),
-                day_count_method=_use(fixed_day_count, fixed_conv.day_count_method),
-                business_day_convention=fixed_conv.business_day_convention,
-                roll_convention=fixed_conv.roll_convention,
-                pay_calendar=fixed_conv.pay_calendar,
-                payment_delay=_use(payment_delay, fixed_conv.payment_delay),
+                payment=_payment_convention(
+                    fixed_conv,
+                    _use(fixed_frequency, fixed_conv.payment_frequency),
+                    _use(fixed_day_count, fixed_conv.day_count_method),
+                    payment_delay,
+                ),
                 coupon=FixedCoupon(fixed_rate),
             )
             floating_leg = fixed_leg.replace(  # shares the principal, dates and currency
-                payment_frequency=_use(float_frequency, conv.float_leg_payment_frequency(idx)),
-                day_count_method=_use(float_day_count, conv.float_leg_day_count),
-                business_day_convention=float_conv.business_day_convention,
-                roll_convention=float_conv.roll_convention,
-                pay_calendar=float_conv.pay_calendar,
-                payment_delay=_use(payment_delay, float_conv.payment_delay),
+                payment=_payment_convention(
+                    float_conv,
+                    _use(float_frequency, conv.float_leg_payment_frequency(idx)),
+                    _use(float_day_count, conv.float_leg_day_count),
+                    payment_delay,
+                ),
                 coupon=FloatingCoupon(
                     key,
                     rate_kind=_use(float_rate_kind, float_conv.coupon_type.rate_kind),
@@ -352,12 +373,11 @@ class BasisSwap(CommonObject, Priceable):
                     maturity=end,
                     currency=key.currency,
                     principal=principal,
-                    payment_frequency=conv.float_leg_payment_frequency(index),
-                    day_count_method=conv.float_leg_day_count,
-                    business_day_convention=terms.business_day_convention,
-                    roll_convention=terms.roll_convention,
-                    pay_calendar=terms.pay_calendar,
-                    payment_delay=terms.payment_delay,
+                    payment=_payment_convention(
+                        terms,
+                        conv.float_leg_payment_frequency(index),
+                        conv.float_leg_day_count,
+                    ),
                     coupon=FloatingCoupon(
                         key,
                         rate_kind=kind,

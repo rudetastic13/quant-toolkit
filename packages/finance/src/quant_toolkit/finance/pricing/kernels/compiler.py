@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from quant_toolkit.finance.instruments.enums import MarginTreatment
-from quant_toolkit.finance.instruments.schedules.payment_schedule import PaymentSchedule
+from quant_toolkit.finance.instruments.schedules import ObservationSchedule, PaymentSchedule, observation_offsets
 from quant_toolkit.finance.pricing.kernels.inputs import (
     KernelInputs,
     NO_CAP,
@@ -90,8 +90,12 @@ class CouponTerms:
 class LegSpec:
     """Compiler input for one signed leg, fully resolved to numbers and curve names.
 
-    schedule : PaymentSchedule
-        Accrual, payment, reset and observation grids.
+    payment_schedule : PaymentSchedule
+        Accrual and settlement dates, fractions and stub flags.
+    observation_schedule : ObservationSchedule or None
+        Fixing and interest windows, absent on fixed legs.
+    observation_offsets : ndarray of intp or None
+        Eager mapping from accrual periods to observation rows.
     coupon : CouponTerms
         Governing coupon terms per accrual period.
     sign : float
@@ -113,7 +117,7 @@ class LegSpec:
         about them.
     """
 
-    schedule: PaymentSchedule
+    payment_schedule: PaymentSchedule
     coupon: CouponTerms
     sign: float
     discount_curve: str
@@ -122,6 +126,20 @@ class LegSpec:
     instrument: int = 0
     principal_dates: DateArray = field(default_factory=lambda: np.empty(0, dtype="datetime64[D]"))
     principal_amounts: FloatArray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    observation_schedule: ObservationSchedule | None = None
+    observation_offsets: IntArray | None = field(init=False, default=None)
+
+    def __post_init__(self) -> None:
+        """Map by interest dates so lookback and repeated lockout fixings leave offsets unchanged."""
+        obs = self.observation_schedule
+        if obs is not None:
+            starts = self.payment_schedule.accrual_starts
+            self.observation_offsets = observation_offsets(starts, obs.interest_starts)
+
+    @property
+    def schedule(self) -> PaymentSchedule:
+        """Payment schedule for existing consumers of the leg's accrual grid."""
+        return self.payment_schedule
 
 
 def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
@@ -150,7 +168,8 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
     m = 0  # running obs count
 
     for leg in legs:
-        ps = leg.schedule
+        ps = leg.payment_schedule
+        obs = leg.observation_schedule
         n = ps.n_periods
         leg_offsets.append(f)
         leg_instrument.append(leg.instrument)
@@ -180,11 +199,10 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
         disc.append(np.full(n, disc_id, dtype=np.int64))
         proj.append(np.where(rk == RateKind.Fixed, NO_CURVE, proj_id).astype(np.int64))
         principal_flag.append(np.zeros(n, dtype=np.bool_))
-        # Float projection windows: the schedule's governing reset windows (fixing type and
-        # reset-frequency aware); accrual windows for schedules that didn't build them.
-        has_reset = ps.reset_starts is not None
-        rstart.append(ps.reset_starts if has_reset else ps.accrual_starts)
-        rend.append(ps.reset_ends if has_reset else ps.accrual_ends)
+        # Single fixings have one governing window per period. Aggregations use the flat observation arrays.
+        single = obs is not None and obs.n_obs == n
+        rstart.append(obs.fixing_starts if single else ps.accrual_starts)
+        rend.append(obs.fixing_ends if single else ps.accrual_ends)
 
         # Principal flows after the coupons: fixed rows with rate = period_frac = 1.
         k = leg.principal_amounts.shape[0]
@@ -210,21 +228,21 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
         # global observation grid: only compounded/averaged periods contribute fixings
         needs_obs = (rk == RateKind.Compounded) | (rk == RateKind.Averaged)
         if needs_obs.any():
-            if not ps.has_observation_grid:
-                raise ValueError(
-                    "leg has compounded/averaged periods but its PaymentSchedule has no "
-                    "observation grid (build_payment_schedule(..., build_observations=True))."
-                )
-            leg_off = np.append(ps.obs_offsets, len(ps.obs_weights))
-            for p in np.nonzero(needs_obs)[0]:
-                s, e = int(leg_off[p]), int(leg_off[p + 1])
-                obs_rs.append(ps.obs_fixing_starts[s:e])
-                obs_re.append(ps.obs_fixing_ends[s:e])
-                obs_w.append(ps.obs_weights[s:e])
+            offsets = leg.observation_offsets
+            if obs is None or offsets is None:
+                raise ValueError("compounded/averaged periods require an observation schedule")
+            for p in np.flatnonzero(needs_obs):
+                s = int(offsets[p])
+                e = int(offsets[p + 1]) if p + 1 < n else obs.n_obs
+                obs_rs.append(obs.fixing_starts[s:e])
+                obs_re.append(obs.fixing_ends[s:e])
+                obs_w.append(obs.weights[s:e])
                 obs_offsets.append(m)
                 obs_flow.append(f + int(p))
                 obs_proj.append(proj_id)
                 m += e - s
+        elif obs is not None and not single:
+            raise ValueError("single-fixing coupons require one observation per accrual period")
 
         f += n + k
 

@@ -6,13 +6,15 @@ from typing import Self
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.conventions import CurveKey
-from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Direction, Frequency, Roll, Term
+from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency
 from quant_toolkit.finance.instruments.enums import RateKind
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
+from quant_toolkit.finance.instruments.resolver import STDCSA, funding_curve_name
 
 from .amortization import Amortization
 from .coupon import Coupon, FixedCoupon, FloatingCoupon
 from .observation import ObservationConvention
+from .payment import PaymentConvention
 from .principal import Principal
 from .schedules import CouponEvent, CouponSchedule, NotionalEvent, NotionalSchedule
 
@@ -30,10 +32,10 @@ class Leg(CommonObject):
         Payment currency.
     principal : Principal
         Opening notional, balance terms and principal exchanges.
-    payment_frequency : Frequency
-        Coupon payment frequency.
-    day_count_method : DayCountMethod
-        Accrual fraction convention.
+    payment : PaymentConvention
+        Accrual, roll and payment rules.
+    funding_id : str, optional
+        Override the product funding id for this leg.
     coupon : FixedCoupon or FloatingCoupon or CouponSchedule
         A rule for the whole leg or dated terms. Scheduled floating events
         must identify one common projection index across the leg.
@@ -52,8 +54,9 @@ class Leg(CommonObject):
     --------
     >>> leg = Leg(
     ...     effective=Date(2026, 1, 15), maturity=Date(2031, 1, 15),
-    ...     currency="USD", principal=Principal(1e6), payment_frequency=Frequency.Quarterly,
-    ...     day_count_method=DayCountMethod.Actual360, coupon=FixedCoupon(0.04),
+    ...     currency="USD", principal=Principal(1e6),
+    ...     payment=PaymentConvention(payment_frequency=Frequency.Quarterly, day_count_method=DayCountMethod.Actual360),
+    ...     coupon=FixedCoupon(0.04),
     ... )
     >>> changed = leg.replace(coupon=FixedCoupon(0.05))
     >>> leg.fixed_rate, changed.fixed_rate
@@ -64,52 +67,35 @@ class Leg(CommonObject):
     maturity: Date
     currency: str
     principal: Principal
-    payment_frequency: Frequency
-    day_count_method: DayCountMethod
+    payment: PaymentConvention
     coupon: Coupon | CouponSchedule
     observation: ObservationConvention = ObservationConvention()
-    business_day_convention: BDC = BDC.NoAdjustment
-    roll_convention: Roll = Roll.Empty
-    direction: Direction = Direction.Forward
-    pay_calendar: str = "no_holidays"
-    payment_delay: Term | None = None
+    funding_id: str | None = None
     first_regular_accrual_date: Date | None = None
     last_regular_accrual_date: Date | None = None
 
     def _validation_components(self) -> dict[str, object]:
-        return {"coupon": self.coupon, "principal": self.principal, "observation": self.observation}
+        return {
+            "payment": self.payment,
+            "coupon": self.coupon,
+            "principal": self.principal,
+            "observation": self.observation,
+        }
 
     def _validate_impl(self, result: ValidationResult) -> None:
         self._validate_dates(result)
         if not isinstance(self.currency, str) or not self.currency.strip():
             result.add_failure("currency is required", path="currency")
-        if not isinstance(self.day_count_method, DayCountMethod) or self.day_count_method is DayCountMethod.Unused:
-            result.add_failure(
-                "a day count method is required", path="day_count_method", category=Category.InvalidSchedule
-            )
-        if not isinstance(self.payment_frequency, Frequency):
-            result.add_failure(
-                "a payment frequency is required", path="payment_frequency", category=Category.InvalidSchedule
-            )
-        if not isinstance(self.business_day_convention, BDC):
-            result.add_failure(
-                "expected a business day convention", path="business_day_convention", category=Category.InvalidSchedule
-            )
-        if not isinstance(self.roll_convention, Roll):
-            result.add_failure("expected a roll convention", path="roll_convention", category=Category.InvalidSchedule)
-        if not isinstance(self.direction, Direction):
-            result.add_failure("expected a schedule direction", path="direction", category=Category.InvalidSchedule)
-        if not isinstance(self.pay_calendar, str) or not self.pay_calendar.strip():
-            result.add_failure(
-                "pay_calendar must name a calendar", path="pay_calendar", category=Category.InvalidSchedule
-            )
-        delay = self.payment_delay
-        if delay is not None and (not isinstance(delay, Term) or delay.shape or delay.term_length < 0):
-            result.add_failure(
-                "payment_delay must be a nonnegative scalar Term",
-                path="payment_delay",
-                category=Category.InvalidSchedule,
-            )
+        if not isinstance(self.payment, PaymentConvention):
+            result.add_failure("expected a PaymentConvention", path="payment", category=Category.InvalidSchedule)
+        if self.funding_id is not None:
+            if not isinstance(self.funding_id, str):
+                result.add_failure("expected a single funding id", path="funding_id")
+            elif isinstance(self.currency, str) and self.currency.strip():
+                try:
+                    funding_curve_name(self.currency, self.funding_id)
+                except ValueError as exc:
+                    result.add_failure(str(exc), path="funding_id")
 
         if not isinstance(self.observation, ObservationConvention):
             result.add_failure(
@@ -227,7 +213,7 @@ class Leg(CommonObject):
         if not isinstance(self.observation, ObservationConvention) or not isinstance(kind, RateKind):
             return
         reset = self.observation.reset_frequency
-        payment = self.payment_frequency
+        payment = self.payment_frequency if isinstance(self.payment, PaymentConvention) else None
         if kind.needs_observation_grid:
             if reset is None or reset is Frequency.Once:
                 result.add_failure(
@@ -301,6 +287,7 @@ class Leg(CommonObject):
                 )
             if (
                 isinstance(rule.frequency, Frequency)
+                and isinstance(self.payment, PaymentConvention)
                 and isinstance(self.payment_frequency, Frequency)
                 and rule.frequency < self.payment_frequency
             ):
@@ -309,6 +296,20 @@ class Leg(CommonObject):
                     path="principal.amortization.frequency",
                     category=Category.InvalidPrincipal,
                 )
+
+    def discount_curve_name(self, product_funding_id: str = STDCSA) -> str:
+        """Resolve the funding override in the leg currency."""
+        return funding_curve_name(self.currency, self.funding_id or product_funding_id)
+
+    @property
+    def payment_frequency(self) -> Frequency:
+        """Frequency of interest payments."""
+        return self.payment.payment_frequency
+
+    @property
+    def day_count_method(self) -> DayCountMethod:
+        """Day count for coupon accruals."""
+        return self.payment.day_count_method
 
     @property
     def notional(self) -> float:

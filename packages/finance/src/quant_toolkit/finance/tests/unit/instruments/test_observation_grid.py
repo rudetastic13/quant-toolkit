@@ -4,8 +4,8 @@ import numpy as np
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Calendars, Date, DayCountMethod, Frequency, BDC, period_fractions
 from quant_toolkit.finance.dates.calendars.calendar import StaticCalendar
-from quant_toolkit.finance.instruments.schedules.observation import build_observation_grid, LookbackStyle
-from quant_toolkit.finance.instruments.schedules.payment_schedule import build_payment_schedule
+from quant_toolkit.finance.instruments.schedules.observation import build_observation_grid, LookbackStyle, observation_offsets
+from quant_toolkit.finance.instruments.schedules.payment_schedule import build_leg_schedules
 
 ACT360 = DayCountMethod.Actual360
 CAL = "no_holidays"
@@ -37,7 +37,7 @@ class TestObservationGridStructure(UnitTest):
         self.grid = build_observation_grid(self.starts, self.ends, CAL, ACT360)
 
     def test_offsets_well_formed(self):
-        off = self.grid.offsets
+        off = observation_offsets(self.starts, self.grid.interest_starts)
         self.assertEqual(off[0], 0)
         self.assertTrue(np.all(np.diff(off) > 0))      # strictly increasing
         self.assertEqual(len(off), len(self.ends))     # one per accrual period
@@ -57,7 +57,7 @@ class TestObservationGridStructure(UnitTest):
 
     def test_weights_sum_to_period_fraction(self):
         # Act/360 is additive over contiguous sub-periods -> per-period weights sum exactly
-        off = np.append(self.grid.offsets, self.grid.n_obs)
+        off = np.append(observation_offsets(self.starts, self.grid.interest_starts), self.grid.n_obs)
         period_fracs = period_fractions(ACT360, self.starts, self.ends)
         for i in range(len(self.ends)):
             seg = self.grid.weights[off[i] : off[i + 1]]
@@ -174,64 +174,38 @@ class TestNonBusinessDayBoundaries(UnitTest):
         np.testing.assert_array_equal(grid.interest_starts[used], _d("2025-02-24", "2025-02-25", "2025-02-26", "2025-02-27", "2025-02-28"))
 
 
-class TestPaymentScheduleWiring(UnitTest):
-
-    def test_off_by_default(self):
-        ps = build_payment_schedule(
-            Date(2026, 6, 1), Date(2028, 6, 1), Frequency.SemiAnnually,
-            ACT360, BDC.ModifiedFollowing, CAL,
-        )
-        self.assertFalse(ps.has_observation_grid)
-        self.assertIsNone(ps.obs_offsets)
-
-    def test_built_when_requested(self):
-        ps = build_payment_schedule(
-            Date(2026, 6, 1), Date(2028, 6, 1), Frequency.SemiAnnually,
-            ACT360, BDC.ModifiedFollowing, CAL,
-            build_observations=True,
-        )
-        self.assertTrue(ps.has_observation_grid)
-        self.assertEqual(len(ps.obs_offsets), ps.n_periods)
-        # per-period weights sum to the period fraction
-        off = np.append(ps.obs_offsets, len(ps.obs_weights))
-        for i in range(ps.n_periods):
-            self.assertAlmostEqual(ps.obs_weights[off[i] : off[i + 1]].sum(), ps.period_fracs[i], places=12)
-
-
-class TestScheduleKeepsTheGrid(UnitTest):
-    """``PaymentSchedule`` stores the ObservationGrid; the flat ``obs_*`` names are views of it."""
-
-    def _schedule(self, reset_frequency, build_observations=True):
-        return build_payment_schedule(
-            Date(2026, 6, 1), Date(2027, 6, 1), Frequency.Quarterly, ACT360, BDC.NoAdjustment, CAL,
-            reset_frequency=reset_frequency, build_observations=build_observations,
+class TestIndependentSchedules(UnitTest):
+    def _schedules(self, reset_frequency, build_observations=True):
+        return build_leg_schedules(
+            Date(2026, 6, 1),
+            Date(2027, 6, 1),
+            Frequency.Quarterly,
+            ACT360,
+            BDC.NoAdjustment,
+            CAL,
+            reset_frequency=reset_frequency,
+            build_observations=build_observations,
         )
 
-    def test_no_grid_without_observations(self):
-        ps = self._schedule(Frequency.Quarterly, build_observations=False)
-        self.assertIsNone(ps.observations)
-        self.assertFalse(ps.has_observation_grid)
-        self.assertIsNone(ps.obs_fixing_starts)
-        self.assertIsNone(ps.obs_offsets)
+    def test_fixed_schedule_has_no_observations(self):
+        payment, obs = self._schedules(None, build_observations=False)
+        self.assertIsNone(obs)
+        self.assertFalse(hasattr(payment, "observations"))
 
-    def test_flat_names_are_the_grids_arrays(self):
-        ps = self._schedule(Frequency.Daily)
-        self.assertTrue(ps.has_observation_grid)
-        self.assertIs(ps.obs_fixing_starts, ps.observations.fixing_starts)
-        self.assertIs(ps.obs_fixing_ends, ps.observations.fixing_ends)
-        self.assertIs(ps.obs_weights, ps.observations.weights)
-        self.assertIs(ps.obs_offsets, ps.observations.offsets)
+    def test_interest_windows_are_kept_and_weights_tile_periods(self):
+        payment, obs = self._schedules(Frequency.Daily)
+        self.assertEqual(obs.interest_starts[0], payment.accrual_starts[0])
+        self.assertEqual(obs.interest_ends[-1], payment.accrual_ends[-1])
+        self.assertEqual(obs.n_obs, obs.weights.size)
+        offsets = observation_offsets(payment.accrual_starts, obs.interest_starts)
+        self.assertEqual(offsets.dtype, np.dtype(np.intp))
+        np.testing.assert_allclose(np.add.reduceat(obs.weights, offsets), payment.period_fracs, rtol=0, atol=1e-14)
 
-    def test_interest_windows_are_kept(self):
-        ps = self._schedule(Frequency.Daily)
-        self.assertEqual(ps.observations.interest_starts[0], ps.accrual_starts[0])
-        self.assertEqual(ps.observations.interest_ends[-1], ps.accrual_ends[-1])
-        self.assertEqual(ps.observations.n_obs, ps.obs_weights.size)
-
-    def test_one_fixing_per_period_grid_is_the_same_type(self):
-        ps = self._schedule(Frequency.Quarterly)          # aligned reset: one governing fixing per period
-        grid = ps.observations
-        self.assertEqual(grid.n_obs, ps.n_periods)
-        np.testing.assert_array_equal(grid.interest_starts, ps.accrual_starts)
-        np.testing.assert_array_equal(grid.interest_ends, ps.accrual_ends)
-        np.testing.assert_array_equal(grid.offsets, np.arange(ps.n_periods))
+    def test_one_fixing_per_period_shares_the_interest_arrays(self):
+        payment, obs = self._schedules(Frequency.Quarterly)
+        self.assertIs(obs.interest_starts, payment.accrual_starts)
+        self.assertIs(obs.interest_ends, payment.accrual_ends)
+        self.assertIs(obs.weights, payment.period_fracs)
+        np.testing.assert_array_equal(
+            observation_offsets(payment.accrual_starts, obs.interest_starts), np.arange(payment.n_periods)
+        )

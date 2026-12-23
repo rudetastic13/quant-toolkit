@@ -43,14 +43,17 @@ def _leg_documents() -> dict[str, Serializable]:
         effective=AS_OF,
         maturity=Date(2031, 6, 1),
         currency="USD",
-        payment_frequency=Frequency.Quarterly,
-        day_count_method=DayCountMethod.Actual360,
+        payment=leg.PaymentConvention(
+            payment_frequency=Frequency.Quarterly,
+            day_count_method=DayCountMethod.Actual360,
+        ),
         principal=principal,
         coupon=coupons,
         observation=observation,
     )
     return {
         "Leg": contract,
+        "PaymentConvention": contract.payment,
         "FixedCoupon": fixed,
         "FloatingCoupon": floating,
         "leg.CouponEvent": event,

@@ -30,6 +30,7 @@ from quant_toolkit.finance.instruments.schedules.payment_schedule import (
     PaymentSchedule,
     build_payment_schedule,
     governing_index,
+    resolve_direction,
 )
 
 FloatArray = np.ndarray
@@ -153,16 +154,23 @@ def generated_balances(
     principal_frequency: Frequency = frequency or grid.payment_frequency
 
     # Principal periods over the solve horizon, on the leg's own roll and calendar.
-    horizon = build_payment_schedule(
-        amort_start,
-        term_end,
-        principal_frequency,
-        grid.day_count_method,
-        grid.business_day_convention,
-        grid.pay_calendar,
-        roll=grid.roll_convention,
-        direction=grid.direction,
-    )
+    if start is None and end is None and term is None and principal_frequency == grid.payment_frequency:
+        horizon = schedule
+    else:
+        horizon = build_payment_schedule(
+            amort_start,
+            term_end,
+            principal_frequency,
+            grid.day_count_method,
+            grid.payment.bdc_accrual,
+            grid.payment.accrual_calendar,
+            roll=grid.payment.roll_convention,
+            direction=resolve_direction(
+                grid.payment.direction, grid.first_regular_accrual_date, grid.last_regular_accrual_date
+            ),
+        )
+        if start is not None and horizon.accrual_starts[0] not in schedule.accrual_starts:
+            raise ValueError("amortization start must fall on the coupon accrual grid")
     principal_dates = horizon.accrual_ends  # K principal dates; a paydown lands on each
     amort_end_np = np.datetime64(amort_end.to_numpy(), "D")
     inside = principal_dates <= amort_end_np

@@ -11,6 +11,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date, DayCountMethod, Frequency, Term
 from quant_toolkit.finance.instruments import AmortizationType, CouponType, PrincipalExchange
 from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
     Amortization,
     CouponEvent,
     CouponSchedule,
@@ -41,8 +42,10 @@ TERMS = dict(
     effective=START,
     maturity=END,
     currency="USD",
-    payment_frequency=Frequency.Annually,
-    day_count_method=DayCountMethod.Actual360,
+    payment=PaymentConvention(
+        payment_frequency=Frequency.Annually,
+        day_count_method=DayCountMethod.Actual360,
+    ),
 )
 
 
@@ -287,10 +290,12 @@ class TestLeg(UnitTest):
             maturity=None,
             first_regular_accrual_date=STEP,
             last_regular_accrual_date=START,
-            payment_frequency=Frequency.Annually,
-            day_count_method=DayCountMethod.Unused,
+            payment=PaymentConvention(
+                payment_frequency=Frequency.Annually,
+                day_count_method=DayCountMethod.Unused,
+                payment_calendar="",
+            ),
             currency="",
-            pay_calendar="",
             principal=Principal(
                 -1,
                 amortization=Amortization(
@@ -308,7 +313,7 @@ class TestLeg(UnitTest):
                 "first regular accrual date cannot follow the last",
                 "currency is required",
                 "a day count method is required",
-                "pay_calendar must name a calendar",
+                "payment_calendar must name a calendar",
                 "notional must be finite and nonnegative",
                 "amortization start must be a Date",
                 "amortization end must be a Date",
@@ -338,14 +343,14 @@ class TestLeg(UnitTest):
         for changes in (
             dict(maturity=START),
             dict(effective="2026-01-15"),
-            dict(payment_delay=Term.from_str("-1BD")),
-            dict(pay_calendar=""),
+            dict(payment=replace(leg.payment, payment_delay=Term.from_str("-1BD"))),
+            dict(payment=replace(leg.payment, payment_calendar="")),
             dict(first_regular_accrual_date=END),
             dict(coupon=FloatingCoupon(KEY), observation=ObservationConvention(reset_frequency=Frequency.Daily)),
             dict(coupon=CouponEvent(START, FixedCoupon(0.05))),  # a dated event is not a coupon rule
             dict(observation="Daily"),
             dict(principal=1e6),
-            dict(day_count_method=DayCountMethod.Unused),
+            dict(payment=replace(leg.payment, day_count_method=DayCountMethod.Unused)),
             dict(principal=Principal(1e6, amortization=Amortization(AmortizationType.StraightLine, start=END))),
             dict(
                 principal=Principal(

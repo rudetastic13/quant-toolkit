@@ -7,7 +7,7 @@ from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, defa
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Term, add_term
 from quant_toolkit.finance.instruments.conventions import MarketConventions
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
-from quant_toolkit.finance.instruments.leg import FixedCoupon, FloatingCoupon, Leg, Principal
+from quant_toolkit.finance.instruments.leg import PaymentConvention, FixedCoupon, FloatingCoupon, Leg, Principal
 from quant_toolkit.finance.instruments.priceable import Priceable
 from quant_toolkit.finance.instruments.resolver import (
     STDCSA,
@@ -72,9 +72,11 @@ class _MoneyMarket(CommonObject, Priceable):
             maturity=maturity,
             currency=key.currency,
             principal=Principal(abs(self.notional), exchange=exchange),
-            payment_frequency=Frequency.Once,
-            day_count_method=day_count,
-            business_day_convention=BDC.NoAdjustment,
+            payment=PaymentConvention(
+                payment_frequency=Frequency.Once,
+                day_count_method=day_count,
+                bdc_accrual=BDC.NoAdjustment,
+            ),
             coupon=FixedCoupon(self.rate),
         )
 

@@ -5,7 +5,7 @@ from quant_toolkit.finance.dates.calendars import Calendars
 from quant_toolkit.finance.dates.calendars.calendar import StaticCalendar
 
 # calendars registered when the singleton is built: no holidays plus the US rule sets
-BUILTIN = ["no_holidays", "us_fed", "us_nyse", "us_sifma", "us_cme_treasury_futures"]
+BUILTIN = ["no_holidays", "all_days", "us_fed", "us_nyse", "us_sifma", "us_cme_treasury_futures"]
 
 @pytest.mark.datemath
 class TestCalendars(UnitTest):

@@ -6,7 +6,7 @@ Three tiers, composed bottom-up:
   fixing calendar, fixing style, published tenors.
 - Leg conventions — :class:`FixedLegConventions` / :class:`FloatLegConventions`: the
   standard shape of one leg.  Product factories map these fields onto a ``Leg``: dating
-  terms onto the leg, ``coupon_type`` onto the coupon's ``RateKind``, fixing terms onto its
+  terms onto its ``PaymentConvention`` (legacy ``business_day_convention`` governs accruals), ``coupon_type`` onto the coupon's ``RateKind``, fixing terms onto its
   ``ObservationConvention``.
 - Product conventions — :class:`SwapConventions`, :class:`DepositConventions`,
   :class:`FraConventions`: leg conventions plus product-level dating (spot lag).
@@ -27,7 +27,7 @@ from enum import Enum
 
 from quant_toolkit.finance.conventions.rate_index import IndexFamily, RateIndex
 from quant_toolkit.finance.dates import Term
-from quant_toolkit.finance.dates.enums import BDC, DayCountMethod, Frequency, Roll
+from quant_toolkit.finance.dates.enums import BDC, DayCountMethod, Direction, Frequency, Roll
 from quant_toolkit.finance.dates.term.term_type import TermType
 from quant_toolkit.finance.instruments.enums import CouponType
 
@@ -77,6 +77,9 @@ class FixedLegConventions:
     business_day_convention: BDC
     roll_convention: Roll
     pay_calendar: str
+    accrual_calendar: str | None = None
+    bdc_pay: BDC | None = None
+    direction: Direction | None = None
     payment_delay: Term | None = None
 
 
@@ -98,6 +101,9 @@ class FloatLegConventions:
     business_day_convention: BDC
     roll_convention: Roll
     pay_calendar: str
+    accrual_calendar: str | None = None
+    bdc_pay: BDC | None = None
+    direction: Direction | None = None
     day_count_method: DayCountMethod | None = None
     payment_delay: Term | None = None
     rate_lookback: Term | None = None

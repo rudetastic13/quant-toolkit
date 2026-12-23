@@ -9,6 +9,7 @@ a number moving.  Refresh deliberately with::
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -16,7 +17,9 @@ import pytest
 
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.common.testing.expects_loader import ModuleLoader
-from quant_toolkit.finance.dates import Date
+from quant_toolkit.common.registry import Registry
+from quant_toolkit.finance.conventions import ConventionRegistry, default_registry
+from quant_toolkit.finance.dates import Date, Direction
 from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
@@ -59,15 +62,34 @@ class TestRiskTemplateRegression(UnitTest):
     def setUp(self):
         pytest.importorskip("numba")
         self.market = production_market()
+        # This frozen book and its 15M/18M/21M template quotes use back stubs.
+        registry = ConventionRegistry(conventions=Registry("risk template"))
+        conventions = default_registry.get(SOFR)
+        swap = conventions.swap
+        forward = replace(
+            swap,
+            fixed_leg=replace(swap.fixed_leg, direction=Direction.Forward),
+            float_leg=replace(swap.float_leg, direction=Direction.Forward),
+        )
+        registry.register("USD", "SOFR", replace(conventions, swap=forward))
         self.template = RiskTemplate(
-            [swap_helper(rate=0.0, tenor=t, as_of=AS_OF) for t in TEMPLATE], labels=TEMPLATE, name="SOFR par"
+            [swap_helper(rate=0.0, tenor=t, as_of=AS_OF, registry=registry) for t in TEMPLATE],
+            labels=TEMPLATE,
+            name="SOFR par",
         )
         self.bound = self.template.bind(self.market)
         swaps = SwapPricer().compile(
             [
                 FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
                 FixedFloatSwap(notional=-60e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="10Y", as_of=AS_OF),
-                FixedFloatSwap(notional=30e6, rate_index="USD.SOFR.1D", fixed_rate=0.043, tenor="18M", as_of=AS_OF),
+                FixedFloatSwap(
+                    notional=30e6,
+                    rate_index="USD.SOFR.1D",
+                    fixed_rate=0.043,
+                    tenor="18M",
+                    as_of=AS_OF,
+                    registry=registry,
+                ),
             ]
         )
         futures = FuturesPricer().compile(

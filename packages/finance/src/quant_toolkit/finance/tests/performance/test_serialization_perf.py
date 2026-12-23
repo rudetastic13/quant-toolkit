@@ -13,7 +13,14 @@ from quant_toolkit.common.object import dumps, loads
 from quant_toolkit.common.testing import PerformanceTest
 from quant_toolkit.common.testing.benchmark import Benchmark, BenchmarkSuite, expects_dir_for
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency
-from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, FixedCoupon, Leg, Principal
+from quant_toolkit.finance.instruments.leg import (
+    PaymentConvention,
+    CouponEvent,
+    CouponSchedule,
+    FixedCoupon,
+    Leg,
+    Principal,
+)
 from quant_toolkit.finance.products import FixedFloatSwap
 
 AS_OF = Date(2026, 6, 1)
@@ -23,9 +30,11 @@ SCHEDULED = Leg(
     maturity=Date(2056, 6, 1),
     currency="USD",
     principal=Principal(1e6),
-    payment_frequency=Frequency.Quarterly,
-    day_count_method=DayCountMethod.Actual360,
-    business_day_convention=BDC.ModifiedFollowing,
+    payment=PaymentConvention(
+        payment_frequency=Frequency.Quarterly,
+        day_count_method=DayCountMethod.Actual360,
+        bdc_accrual=BDC.ModifiedFollowing,
+    ),
     coupon=CouponSchedule(
         (CouponEvent(AS_OF, FixedCoupon(0.03)),)
         + tuple(CouponEvent(Date(2027 + i // 12, i % 12 + 1, 1), FixedCoupon(0.03)) for i in range(117))
@@ -36,7 +45,6 @@ EXPECTS_DIR = expects_dir_for(__package__)
 
 
 class TestSerializationPerformance(PerformanceTest):
-
     def test_load_and_dump_vs_json(self):
         suite = BenchmarkSuite("serialization", f"{__package__}.expects.serialization", EXPECTS_DIR)
         results = {}
