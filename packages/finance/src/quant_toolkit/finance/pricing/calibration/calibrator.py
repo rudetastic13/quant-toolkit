@@ -24,8 +24,8 @@ projection and discounting. Historical fixings are read from the market.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 import numpy as np
 
@@ -35,7 +35,7 @@ from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
 from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, QuoteKind
-from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
+from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend
 
 FloatArray = np.ndarray
@@ -211,6 +211,51 @@ def calibration_rows(
     )
 
 
+def solve_quotes(
+    solver: Solver,
+    batch: QuoteBatch,
+    bind: Callable[[FloatArray], MarketContext],
+    x0: FloatArray,
+    targets: Sequence[str],
+) -> SolverResult:
+    """Solve in target order, sharing each adjoint pass between SciPy's two callbacks."""
+    if not isinstance(solver, GlobalSolver) or batch.other:
+        return solver.solve(lambda z: batch.residuals(bind(z)), x0)
+
+    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+
+    prepared = None
+    cached: tuple[FloatArray, FloatArray, FloatArray] | None = None
+
+    def evaluate(z: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
+        nonlocal cached, prepared
+        if cached is None or not np.array_equal(z, cached[0]):
+            trial = bind(z)
+            if prepared is None:
+                prepared = QuoteJacobian(batch, trial)
+            implied, jac = prepared.evaluate(trial, targets=targets)
+            cached = z.copy(), implied - batch.quotes, jac
+        return cached
+
+    return solver.solve(lambda z: evaluate(z)[1], x0, jacobian=lambda z: evaluate(z)[2])
+
+
+def quote_matrix(
+    batch: QuoteBatch,
+    market: MarketContext,
+    result: SolverResult,
+    targets: Sequence[str],
+    backend: Backend | None = None,
+) -> FloatArray:
+    """Built-in residuals subtract constant quotes, so their Jacobian is also the implied quote Jacobian."""
+    if result.residual_jacobian is not None and not batch.other and backend is None:
+        return result.residual_jacobian
+
+    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+
+    return QuoteJacobian(batch, market).evaluate(market, backend, targets=targets)[1]
+
+
 @dataclass
 class CalibrationResult:
     """The solved curve, the market holding it, and solver diagnostics.
@@ -341,10 +386,7 @@ class CurveCalibrator:
                 f"(the JAX curve model does not support {scheme_label}); use the default Numba Jacobian backend"
             )
 
-        def residual_fn(z: FloatArray) -> FloatArray:
-            return batch.residuals(bind(z))
-
-        sr = self.solver.solve(residual_fn, x0)
+        sr = solve_quotes(self.solver, batch, bind, x0, (key,))
         if not sr.converged:
             raise RuntimeError(f"calibration did not converge: max|residual|={sr.max_abs_residual:.3e} ({sr.message})")
 
@@ -360,9 +402,7 @@ class CurveCalibrator:
 
                 jac = calibration_jacobian(helpers, key, out, out[key])
             else:
-                from quant_toolkit.finance.pricing.risk.jacobian import calibration_jacobian
-
-                jac = calibration_jacobian(helpers, key, out, backend=jacobian_backend)
+                jac = quote_matrix(batch, out, sr, (key,), jacobian_backend)
 
         return CalibrationResult(
             zero_curve=curve,

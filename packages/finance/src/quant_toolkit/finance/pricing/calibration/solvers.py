@@ -4,13 +4,14 @@ A solver knows nothing about curves or markets: it takes a residual function ``x
 residuals`` (both in rate units) plus an initial guess, and returns the ``x`` that zeroes
 the residuals.  Two implementations behind one ``Solver`` protocol:
 
-* ``GlobalSolver`` — all nodes at once via scipy ``least_squares`` (finite-difference
-  Jacobian, i.e. bump-and-reprice).  Works for any interpolation, including global/spline
+* ``GlobalSolver`` — all nodes at once via scipy ``least_squares`` (optional residual Jacobian,
+  otherwise finite differences).  Works for any interpolation, including global/spline
   schemes where a node affects the whole curve.
 * ``Bootstrapper`` — sequential, one pillar at a time via ``brentq``.  Valid only when the
   interpolation is *local* (residual ``i`` must not depend on node ``j > i``), which the
   calibrator enforces before calling.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -49,22 +50,31 @@ class Solver(Protocol):
 class GlobalSolver:
     """Solve all nodes simultaneously with scipy ``least_squares`` (Trust Region Reflective).
 
-    The Jacobian is finite-differenced — each column is one bump-and-reprice over the whole
-    instrument set — so no analytic derivatives are needed and any interpolation works.
+    Calibrators supply the derivatives of built-in quotes. Direct residual-only
+    calls use SciPy's two-point differences with relative step diff_step.
     """
 
-    tol: float = 1e-10        # convergence: max|residual| in rate units at the solution
+    tol: float = 1e-10  # convergence: max|residual| in rate units at the solution
     xtol: float = 1e-14
     diff_step: float | None = None
     requires_local_interpolation: ClassVar[bool] = False
 
-    def solve(self, residual_fn: ResidualFn, x0: FloatArray) -> SolverResult:
+    def solve(
+        self, residual_fn: ResidualFn, x0: FloatArray, *, jacobian: Callable[[FloatArray], FloatArray] | None = None
+    ) -> SolverResult:
+        """Solve with optional derivatives of the residual rows in parameter order."""
         x0 = np.asarray(x0, dtype=np.float64)
         res = least_squares(
-            residual_fn, x0, method="trf",
-            xtol=self.xtol, ftol=self.xtol, gtol=self.xtol, diff_step=self.diff_step,
+            residual_fn,
+            x0,
+            method="trf",
+            jac=jacobian if jacobian is not None else "2-point",
+            xtol=self.xtol,
+            ftol=self.xtol,
+            gtol=self.xtol,
+            diff_step=self.diff_step,
         )
-        r = np.abs(np.asarray(residual_fn(res.x), dtype=np.float64))
+        r = np.abs(res.fun)
         max_r = float(r.max()) if r.size else 0.0
         return SolverResult(
             x=np.asarray(res.x, dtype=np.float64),

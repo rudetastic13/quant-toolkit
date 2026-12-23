@@ -15,9 +15,12 @@ from quant_toolkit.finance.pricing.calibration import (
     JointCalibrator,
     Quote,
     SolverResult,
+    SpreadHelper,
     spread_helper,
     swap_helper,
 )
+from quant_toolkit.finance.pricing.risk.jacobian import template_jacobian
+from quant_toolkit.finance.products import BasisSwap
 
 pytestmark = [pytest.mark.unit, pytest.mark.calibration]
 AS_OF = Date(2026, 6, 1)
@@ -59,11 +62,12 @@ def test_coupled_recovery_and_full_jacobian():
     ordered = sorted(helpers, key=lambda h: (h.curve != FED, h.pillar_date))
     np.testing.assert_array_equal([row.quote for row in result.rows], [h.quote.value for h in ordered])
     jac = result.jacobian
+    assert jac is result.solver_result.residual_jacobian
     assert jac.shape == (5, 5)
     assert np.any(abs(jac[:2, 2:]) > 1e-6) and np.any(abs(jac[2:, :2]) > 1e-6)
     for key, block in result.slices.items():
         np.testing.assert_allclose(result.solver_result.x[block], truth.owned(key)[0].params, atol=1e-9, rtol=0)
-        # Independent scalar quotes on a smaller step than the batched Jacobian.
+        # Independent scalar repricing on a 0.01 bp central bump.
         for column in range(block.start, block.stop):
             shift = np.zeros(block.stop - block.start)
             shift[column - block.start] = 1e-6
@@ -77,6 +81,49 @@ def test_coupled_recovery_and_full_jacobian():
         np.testing.assert_allclose(
             reversed_fit.market.owned(key)[0].params, truth.owned(key)[0].params, atol=1e-9, rtol=0
         )
+
+
+@pytest.mark.parametrize("side", ["pay", "receive"])
+def test_basis_quote_gradient_with_zero_coupon_on_the_spread_leg(side):
+    helpers, truth = _coupled()
+    # SOFR is also the discount curve. Its annuity derivative matters even
+    # when the quoted leg itself has zero PV.
+    market = truth.with_params(SOFR, np.zeros(3))
+    swap = BasisSwap(
+        receive_index=SOFR if side == "receive" else FED,
+        pay_index=SOFR if side == "pay" else FED,
+        spread_on=side,
+        notional=1.0,
+        as_of=AS_OF,
+        tenor="5Y",
+    )
+    helper = replace(helpers[1], swap=swap)
+    risk = template_jacobian([helper], market)
+    np.testing.assert_allclose(risk.pv, [helper.implied(market)], atol=1e-13, rtol=0)
+    for key, n in ((SOFR, 3), (FED, 2)):
+        bumps = np.eye(n) * 1e-6
+        reference = [
+            (helper.implied(market.bump(key, bump)) - helper.implied(market.bump(key, -bump))) / 2e-6 for bump in bumps
+        ]
+        np.testing.assert_allclose(risk.block(key)[0], reference, rtol=1e-6, atol=1e-8)
+
+
+def test_custom_scaled_residual_is_distinct_from_the_quote_gradient():
+    class ScaledSpread(SpreadHelper):
+        def residual(self, market):
+            return 2.0 * super().residual(market)
+
+    helpers, _ = _coupled()
+    base = MarketContext(AS_OF)
+    fit = JointCalibrator(helpers, [OIS, FUNDS], GlobalSolver())
+    reference = fit.calibrate(base, jacobian=True)
+    custom = [ScaledSpread(h.swap, h.quote, h.curve) if isinstance(h, SpreadHelper) else h for h in helpers]
+    scaled = replace(fit, instruments=custom).calibrate(base, jacobian=True)
+    np.testing.assert_allclose(scaled.jacobian, reference.jacobian, rtol=1e-6, atol=1e-8)
+    block = scaled.slices[SOFR]
+    np.testing.assert_allclose(
+        scaled.solver_result.residual_jacobian[block], 2 * reference.jacobian[block], rtol=1e-5, atol=1e-7
+    )
 
 
 def test_registered_spread_and_base_agree_with_sequential_fit():

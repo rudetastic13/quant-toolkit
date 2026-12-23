@@ -16,6 +16,8 @@ from quant_toolkit.finance.pricing.calibration.calibrator import (
     CurveDefinition,
     calibration_pillars,
     calibration_rows,
+    quote_matrix,
+    solve_quotes,
 )
 from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument
 from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
@@ -85,7 +87,7 @@ class JointCalibrator:
         """Fit all targets together, holding other market parameters fixed.
 
         Request the full matrix of implied quote derivatives per unit zero
-        rate with jacobian=True. This uses central differences at the fit.
+        rate with jacobian=True. GlobalSolver reuses its final Jacobian for built-in helpers.
         """
         if self.solver.requires_local_interpolation:
             raise ValueError("joint calibration requires a simultaneous solver")
@@ -134,10 +136,7 @@ class JointCalibrator:
         def bind(z: np.ndarray) -> MarketContext:
             return base.with_atom_params((curve, z[block]) for curve, block in blocks)
 
-        def residuals(z: np.ndarray) -> np.ndarray:
-            return batch.residuals(bind(z))
-
-        result = self.solver.solve(residuals, x0)
+        result = solve_quotes(self.solver, batch, bind, x0, tuple(slices))
         if not result.converged or not np.isfinite(result.x).all():
             raise RuntimeError(f"joint calibration did not converge: {result.max_abs_residual:.3e} ({result.message})")
         # A zero residual can still leave several curves unidentified, for
@@ -150,7 +149,13 @@ class JointCalibrator:
         if not np.isfinite(errors).all() or not all(np.isfinite(row.implied) for row in rows):
             raise RuntimeError("joint calibration produced non-finite quotes or residuals")
 
-        matrix = _quote_jacobian(bind, batch, result.x) if jacobian else None
+        matrix = None
+        if jacobian:
+            # Custom residuals can scale the quote error, so their solver derivatives need not be quote derivatives.
+            if batch.other:
+                matrix = _quote_jacobian(bind, batch, result.x)
+            else:
+                matrix = quote_matrix(batch, fitted, result, tuple(slices))
         return JointCalibrationResult(fitted, result, slices, rows, errors, matrix)
 
 
