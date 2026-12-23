@@ -491,6 +491,28 @@ the engine adjoint. If a futures convexity adjustment is a callable, only the
 adjustment is bumped. A custom helper can define its own residual, so a batch
 with such a helper keeps SciPy's numerical solve.
 
+#### Checking whether the fit identifies the curves
+
+A small repricing error can coexist with poorly determined curve parameters.
+Both calibrators include the numerical rank and 2-norm condition number in
+`report()` and expose them through `result.diagnostics`.
+
+```python
+diagnostics = joint.diagnostics
+print(diagnostics.rank, diagnostics.n_params, diagnostics.condition)
+for warning in diagnostics.warnings:
+    print(warning)
+```
+
+The check uses the full solver residual Jacobian, including cross-curve effects
+and any custom residual scaling. `GlobalSolver` supplies it even when
+`jacobian=False`. With `Bootstrapper`, diagnostics are `None` unless you request
+`jacobian=True`, in which case the check uses the quote Jacobian.
+
+A condition number above `warn_condition` (default `1e4` on either calibrator)
+records a warning. A rank-deficient joint fit still raises an error. A single-curve
+fit reports rank deficiency as a warning.
+
 ### 9.3 Tying into a market
 
 `calibrate` returns the solved curve and the market holding it under its key (and under every

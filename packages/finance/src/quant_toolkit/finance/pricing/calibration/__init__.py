@@ -25,6 +25,7 @@ from quant_toolkit.finance.pricing.calibration.instruments import (
     spread_helper,
     swap_helper,
 )
+from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics
 from quant_toolkit.finance.pricing.calibration.calibrator import (
     CalibrationResult,
     CalibrationRow,
@@ -58,6 +59,7 @@ __all__ = [
     # calibrator
     "CurveDefinition",
     "CalibrationResult",
+    "CalibrationDiagnostics",
     "CalibrationRow",
     "CurveCalibrator",
     "JointCalibrationResult",

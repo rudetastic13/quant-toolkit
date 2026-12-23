@@ -93,6 +93,22 @@ class TestCurveCalibrator(UnitTest):
         self.assertEqual(evaluate.call_count, fit.solver_result.iterations)
         self.assertIs(fit.jacobian, fit.solver_result.residual_jacobian)
 
+    def test_diagnostics_use_the_solver_jacobian_without_requesting_quote_risk(self):
+        fit = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base)
+        self.assertIsNone(fit.jacobian)
+        self.assertEqual(fit.diagnostics.rank, len(self.helpers))
+        self.assertEqual(fit.diagnostics.warnings, ())
+        self.assertAlmostEqual(fit.diagnostics.condition, np.linalg.cond(fit.solver_result.residual_jacobian))
+        self.assertIn("Jacobian rank 8/8", fit.report())
+
+    def test_bootstrap_only_diagnoses_an_explicit_jacobian(self):
+        calibrator = CurveCalibrator(self.helpers, Bootstrapper(), self.defn, warn_condition=1.0)
+        self.assertIsNone(calibrator.calibrate(self.base).diagnostics)
+        fit = calibrator.calibrate(self.base, jacobian=True)
+        self.assertAlmostEqual(fit.diagnostics.condition, np.linalg.cond(fit.jacobian))
+        self.assertIn("ill-conditioned", fit.diagnostics.warnings[0])
+        self.assertIn(fit.diagnostics.warnings[0], fit.report())
+
     def test_residuals_are_zero(self):
         res = CurveCalibrator(self.helpers, GlobalSolver(), self.defn).calibrate(self.base)
         self.assertLess(np.abs(res.residuals).max(), 1e-10)
