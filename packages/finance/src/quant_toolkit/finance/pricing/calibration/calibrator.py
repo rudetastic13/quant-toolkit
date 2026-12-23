@@ -34,6 +34,7 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
 from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
+from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
 from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, QuoteKind
 from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend
@@ -279,6 +280,7 @@ class CalibrationResult:
     target: str = ""
     solver: str = ""
     rows: tuple[CalibrationRow, ...] = ()
+    diagnostics: CalibrationDiagnostics | None = None
 
     @property
     def dependencies(self) -> tuple[str, ...]:
@@ -298,9 +300,10 @@ class CalibrationResult:
             f"Discounting: {', '.join(discounts) or '-'}",
             f"Dependencies: {', '.join(self.dependencies) or '-'}",
             f"Solver: {self.solver}    Converged: {self.solver_result.converged}",
-            "",
-            "Pillar      Instrument    Measure          Market      Implied   Residual (bp)",
         ]
+        if self.diagnostics is not None:
+            lines.append(self.diagnostics.report())
+        lines.extend(["", "Pillar      Instrument    Measure          Market      Implied   Residual (bp)"])
         for row in self.rows:
             lines.append(
                 f"{row.pillar_date}  {row.instrument:<12}  {row.kind.name:<12}"
@@ -311,11 +314,16 @@ class CalibrationResult:
 
 @dataclass
 class CurveCalibrator:
-    """Calibrate one key from a set of single-quote instruments against a base market."""
+    """Calibrate one key from single-quote instruments against a base market.
+
+    A condition number above warn_condition is recorded in the result when
+    the solver or a requested quote calculation provides a Jacobian.
+    """
 
     instruments: Sequence[CalibrationInstrument]
     solver: Solver
     target: CurveDefinition
+    warn_condition: float = 1e4
 
     def calibrate(
         self,
@@ -415,4 +423,5 @@ class CurveCalibrator:
             target=key,
             solver=type(self.solver).__name__,
             rows=rows,
+            diagnostics=calibration_diagnostics(sr, jac, self.warn_condition),
         )

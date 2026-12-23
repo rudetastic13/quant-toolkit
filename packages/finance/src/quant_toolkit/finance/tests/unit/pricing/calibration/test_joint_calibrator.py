@@ -64,6 +64,9 @@ def test_coupled_recovery_and_full_jacobian():
     jac = result.jacobian
     assert jac is result.solver_result.residual_jacobian
     assert jac.shape == (5, 5)
+    assert result.diagnostics.rank == result.diagnostics.n_params == 5
+    assert result.diagnostics.condition == pytest.approx(np.linalg.cond(jac), rel=1e-12)
+    assert "Jacobian rank 5/5" in result.report()
     assert np.any(abs(jac[:2, 2:]) > 1e-6) and np.any(abs(jac[2:, :2]) > 1e-6)
     for key, block in result.slices.items():
         np.testing.assert_allclose(result.solver_result.x[block], truth.owned(key)[0].params, atol=1e-9, rtol=0)
@@ -77,6 +80,7 @@ def test_coupled_recovery_and_full_jacobian():
 
     reversed_fit = JointCalibrator(helpers[::-1], [OIS, FUNDS], GlobalSolver()).calibrate(base)
     assert reversed_fit.jacobian is None
+    assert reversed_fit.diagnostics.condition == pytest.approx(result.diagnostics.condition, rel=1e-10)
     for key in (SOFR, FED):
         np.testing.assert_allclose(
             reversed_fit.market.owned(key)[0].params, truth.owned(key)[0].params, atol=1e-9, rtol=0
@@ -120,6 +124,8 @@ def test_custom_scaled_residual_is_distinct_from_the_quote_gradient():
     custom = [ScaledSpread(h.swap, h.quote, h.curve) if isinstance(h, SpreadHelper) else h for h in helpers]
     scaled = replace(fit, instruments=custom).calibrate(base, jacobian=True)
     np.testing.assert_allclose(scaled.jacobian, reference.jacobian, rtol=1e-6, atol=1e-8)
+    # Solver conditioning includes the residual scaling even when quote risk is requested.
+    assert scaled.diagnostics.condition == pytest.approx(np.linalg.cond(scaled.solver_result.residual_jacobian))
     block = scaled.slices[SOFR]
     np.testing.assert_allclose(
         scaled.solver_result.residual_jacobian[block], 2 * reference.jacobian[block], rtol=1e-5, atol=1e-7
@@ -185,5 +191,5 @@ def test_failed_solve_cannot_publish_trial_curves():
 def test_repeated_basis_quote_cannot_identify_two_curves():
     quote = spread_helper(rate_index=FED, over=SOFR, spread=0.0, tenor="2Y", as_of=AS_OF)
     helpers = [quote, replace(quote, curve=SOFR)]
-    with pytest.raises(RuntimeError, match="rank-deficient"):
+    with pytest.raises(RuntimeError, match="rank-deficient.*rank 1/2"):
         JointCalibrator(helpers, [OIS, FUNDS], GlobalSolver()).calibrate(MarketContext(AS_OF))

@@ -19,6 +19,7 @@ from quant_toolkit.finance.pricing.calibration.calibrator import (
     quote_matrix,
     solve_quotes,
 )
+from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
 from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument
 from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
 
@@ -38,10 +39,13 @@ class JointCalibrationResult:
     rows: tuple[CalibrationRow, ...]
     residuals: np.ndarray
     jacobian: np.ndarray | None = None
+    diagnostics: CalibrationDiagnostics | None = None
 
     def report(self) -> str:
         """Show the fitted quotes and errors in basis points by target."""
         lines = ["Target              Pillar      Instrument          Market      Implied   Residual (bp)"]
+        if self.diagnostics is not None:
+            lines.insert(0, self.diagnostics.report())
         for key, block in self.slices.items():
             for row in self.rows[block]:
                 lines.append(
@@ -77,11 +81,14 @@ class JointCalibrator:
         composite to fit its owned spread alongside other curves.
     solver : Solver
         A simultaneous solver such as GlobalSolver.
+    warn_condition : float
+        Record a warning when the full Jacobian condition number exceeds this value.
     """
 
     instruments: Sequence[CalibrationInstrument]
     targets: Sequence[CurveDefinition]
     solver: Solver
+    warn_condition: float = 1e4
 
     def calibrate(self, market: MarketContext, *, jacobian: bool = False) -> JointCalibrationResult:
         """Fit all targets together, holding other market parameters fixed.
@@ -139,10 +146,6 @@ class JointCalibrator:
         result = solve_quotes(self.solver, batch, bind, x0, tuple(slices))
         if not result.converged or not np.isfinite(result.x).all():
             raise RuntimeError(f"joint calibration did not converge: {result.max_abs_residual:.3e} ({result.message})")
-        # A zero residual can still leave several curves unidentified, for
-        # example if the same basis quote is used to fit both legs.
-        if result.residual_jacobian is not None and np.linalg.matrix_rank(result.residual_jacobian) < x0.size:
-            raise RuntimeError(f"rank-deficient joint calibration for {', '.join(slices)}")
         fitted = bind(result.x)
         errors = batch.residuals(fitted)
         rows = calibration_rows(helpers, dates, batch, errors, fitted)
@@ -156,7 +159,13 @@ class JointCalibrator:
                 matrix = _quote_jacobian(bind, batch, result.x)
             else:
                 matrix = quote_matrix(batch, fitted, result, tuple(slices))
-        return JointCalibrationResult(fitted, result, slices, rows, errors, matrix)
+        diagnostics = calibration_diagnostics(result, matrix, self.warn_condition)
+        if diagnostics is not None and diagnostics.rank < diagnostics.n_params:
+            raise RuntimeError(
+                f"rank-deficient joint calibration for {', '.join(slices)} "
+                f"(rank {diagnostics.rank}/{diagnostics.n_params})"
+            )
+        return JointCalibrationResult(fitted, result, slices, rows, errors, matrix, diagnostics)
 
 
 def _quote_jacobian(bind: Callable[[np.ndarray], MarketContext], batch: QuoteBatch, z: np.ndarray) -> np.ndarray:
