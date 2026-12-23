@@ -162,7 +162,7 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
 
     # global obs accumulators
     obs_rs, obs_re, obs_w = [], [], []
-    obs_offsets, obs_flow, obs_proj = [], [], []
+    obs_offsets, obs_flow, obs_proj, obs_plain_daily = [], [], [], []
 
     f = 0  # running flow count
     m = 0  # running obs count
@@ -240,6 +240,7 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
                 obs_offsets.append(m)
                 obs_flow.append(f + int(p))
                 obs_proj.append(proj_id)
+                obs_plain_daily.append(obs.plain_daily)
                 m += e - s
         elif obs is not None and not single:
             raise ValueError("single-fixing coupons require one observation per accrual period")
@@ -277,5 +278,6 @@ def compile_portfolio(legs: Sequence[LegSpec]) -> KernelInputs:
         obs_offsets=np.array(obs_offsets, dtype=np.intp),
         obs_flow=np.array(obs_flow, dtype=np.intp),
         obs_proj_curve=np.array(obs_proj, dtype=np.int64),
+        obs_plain_daily=np.asarray(obs_plain_daily, dtype=np.bool_),
         curve_names=curve_names,
     )

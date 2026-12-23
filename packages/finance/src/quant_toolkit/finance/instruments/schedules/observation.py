@@ -61,6 +61,7 @@ class ObservationSchedule:
     weights: np.ndarray
     interest_starts: np.ndarray
     interest_ends: np.ndarray
+    plain_daily: bool = False  # daily grid with neither lookback nor lockout
 
     @property
     def n_obs(self) -> int:
@@ -157,4 +158,5 @@ def build_observation_grid(
         weights=weights,
         interest_starts=interest_starts,
         interest_ends=interest_ends,
+        plain_daily=sub_boundaries is None and lookback == 0 and lockout == 0,
     )
