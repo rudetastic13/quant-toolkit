@@ -53,6 +53,27 @@ selects the registered pricer. Leg, futures, and swaption programs share the
 Call `program.price(market, requests)` for product results and `result.get(name)` for a
 measure. `PricingProgram.reprice` below is the lower-level leg kernel call.
 
+For successive requests, keep a `Valuation` from a leg product or compiled leg program.
+The first request prices the batch. Later requests share intermediate results.
+
+```python
+base = swap.valuation(market)
+pv = base["pv"]
+coupons = base.get("annuity", "pv01", "par_coupon")
+up = base.with_market(market.bump("USD.SOFR.1D", 0.0001))
+change = up["pv"] - pv
+```
+
+`program.valuation(market)` works the same way for a batch. `base.requests()` lists
+the five available measures. Each returns a read-only array, including for a single
+instrument. Use `base["pv", "leg_pvs"]` or `base.get("pv", "leg_pvs")` for an ordered
+dictionary. Use the one-shot API for cashflows, basis spreads and risk.
+
+Treat the supplied market as immutable. A different market reuses the compiled
+program and static geometry, then refreshes market-dependent results on demand.
+The market is currently one graph input, so even an unrelated curve change
+triggers a new kernel pass.
+
 
 Product constructors resolve conventions and validate the resulting legs.
 Compilation builds reusable arrays. Each market supplies curves and fixings for repricing.

@@ -14,6 +14,7 @@ from quant_toolkit.finance.products import Deposit, FixedFloatSwap, SofrFuture, 
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
+from quant_toolkit.finance.pricing import Valuation
 from quant_toolkit.finance.pricing.graphs import LEG_GRAPH
 from quant_toolkit.finance.pricing.pricers import LegPricer
 from quant_toolkit.finance.pricing.types import Backend
@@ -109,6 +110,45 @@ class TestCouponMeasures(UnitTest):
         self.assertEqual(result.leg_pv.shape, (4,))
         self.assertAlmostEqual(result.get("pv01")[0], -result.get("pv01")[1], delta=1e-10)
         self.assertAlmostEqual(result.get("par_coupon")[0], result.get("par_coupon")[1], delta=1e-12)
+
+    def test_instrument_valuation_returns_only_public_measures_in_request_order(self):
+        swap = self._swap()
+        base = swap.valuation(self.market)
+        self.assertIsInstance(base, Valuation)
+        self.assertEqual(base.requests(), ("annuity", "leg_pvs", "par_coupon", "pv", "pv01"))
+        expected = swap(self.market, base.requests())
+        values = base["par_coupon", "pv", "par_coupon"]
+        self.assertEqual(list(values), ["par_coupon", "pv"])
+        for name, value in base.get(*base.requests()).items():
+            np.testing.assert_array_equal(value, expected.get(name))
+            self.assertFalse(value.flags.writeable)
+        with self.assertRaises(ValueError):
+            base["pv"][0] = 0.0
+        future = SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of)
+        with self.assertRaisesRegex(NotImplementedError, "SofrFuture"):
+            future.valuation(self.market)
+
+    def test_batch_valuation_prices_once_per_market_and_isolates_scenarios(self):
+        program = LegPricer().compile([self._swap(), self._swap(-10e6)])
+        up = self.market.bump(CURVE, BP)
+        down = self.market.bump(CURVE, -BP)
+        expected = [program.price(m, ["pv", "par_coupon"]) for m in (self.market, up, down)]
+        with patch.object(program, "reprice", wraps=program.reprice) as reprice:
+            base = program.valuation(self.market)
+            for name in ("kernel", "market", "cashflows", "typo"):
+                with self.assertRaisesRegex(ValueError, name):
+                    base.get("pv", name)
+            reprice.assert_not_called()
+            pv = base["pv"]
+            base.get("annuity", "pv01")
+            self.assertIs(base.with_market(self.market)["pv"], pv)
+            scenarios = (base, base.with_market(up), base.with_market(down))
+            reprice.assert_called_once()
+            for scenario, result in zip(scenarios, expected, strict=True):
+                np.testing.assert_array_equal(scenario["par_coupon"], result.get("par_coupon"))
+                np.testing.assert_array_equal(scenario["pv"], result.instrument_pv)
+            self.assertEqual(reprice.call_count, 3)
+            np.testing.assert_array_equal(base["pv"], expected[0].instrument_pv)
 
     def test_graph_extends_requests_and_reuses_only_geometry_on_market_fork(self):
         program = LegPricer().compile([self._swap()])
