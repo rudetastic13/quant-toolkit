@@ -121,11 +121,33 @@ class CurveDefinition:
         market["USD.SOFR.1D"] + definition.flat_on_pillars(market, helpers)`` registers a spread
         atom the calibrator can then solve.
         """
-        pillars = _pillars(sorted(instruments, key=lambda h: h.pillar_date), market.origin)
+        pillars = calibration_pillars(sorted(instruments, key=lambda h: h.pillar_date), market.origin)
         x = np.concatenate([[0.0], dates_to_x(market.origin, pillars)])
         dfs = np.exp(-float(rate) * x / 365.0)
         dfs[0] = 1.0
         return self.zero_curve(x, dfs)
+
+    def starting_curve(self, market: MarketContext, pillars: DateArray, quotes: FloatArray) -> ZeroCurve:
+        """Return the registered atom or seed a new curve with the ordered decimal quotes."""
+        key = self.key
+        x_pillars = dates_to_x(market.origin, pillars)
+        if key in market:
+            atoms = market.owned(key)
+            if len(atoms) != 1:
+                raise ValueError(
+                    f"'{key}' owns {len(atoms)} atoms; a calibration solves exactly one (register the "
+                    "curve as base + one spread, or calibrate the components under their own keys)"
+                )
+            template = atoms[0]
+            if not isinstance(template, ZeroCurve) or not np.array_equal(template.x[1:], x_pillars):
+                raise ValueError(
+                    f"'{key}' owns a curve whose pillars {template.x[1:].tolist()} are not the instruments' "
+                    f"{x_pillars.tolist()}; build it with CurveDefinition.flat_on_pillars(market, instruments)"
+                )
+            return template
+        x_nodes = np.concatenate([[0.0], x_pillars])
+        dfs = np.concatenate([[1.0], np.exp(-quotes * (x_pillars / 365.0))])
+        return self.zero_curve(x_nodes, dfs)
 
     def bind(self, market: MarketContext, curve: ZeroCurve) -> MarketContext:
         """``market`` with ``curve`` under the target key and under every ``discount_keys`` entry (a new curve)."""
@@ -135,7 +157,7 @@ class CurveDefinition:
         return out
 
 
-def _pillars(instruments: Sequence[CalibrationInstrument], origin: np.datetime64) -> DateArray:
+def calibration_pillars(instruments: Sequence[CalibrationInstrument], origin: np.datetime64) -> DateArray:
     """Check the ordered strip has one distinct live pillar per instrument."""
     pillars = np.array([h.pillar_date for h in instruments], dtype="datetime64[D]")
     if np.any(pillars[1:] <= pillars[:-1]):
@@ -161,6 +183,32 @@ class CalibrationRow:
     def residual_bp(self) -> float:
         """Model minus market, in basis points."""
         return (self.implied - self.quote) * 1e4
+
+
+def calibration_rows(
+    helpers: Sequence[CalibrationInstrument],
+    pillars: DateArray,
+    batch: QuoteBatch,
+    residuals: FloatArray,
+    market: MarketContext,
+) -> tuple[CalibrationRow, ...]:
+    """Report implied quotes in the same order as the solver residuals."""
+    implied = batch.quotes + residuals
+    for i, helper in batch.other:
+        # An extension may scale its residual independently of its quoted value.
+        implied[i] = helper.implied(market)
+    return tuple(
+        CalibrationRow(
+            instrument=type(h).__name__.removesuffix("Helper"),
+            pillar_date=date,
+            kind=h.quote.kind,
+            quote=float(quote),
+            implied=float(value),
+            projection_keys=getattr(h, "projection_keys", ()),
+            discount_keys=getattr(h, "discount_keys", ()),
+        )
+        for h, date, quote, value in zip(helpers, pillars, batch.quotes, implied, strict=True)
+    )
 
 
 @dataclass
@@ -262,36 +310,20 @@ class CurveCalibrator:
 
         helpers.sort(key=lambda h: h.pillar_date)
         origin = market.origin
-        pillars = _pillars(helpers, origin)
-        x_pillars = dates_to_x(origin, pillars)
+        pillars = calibration_pillars(helpers, origin)
         batch = QuoteBatch(helpers)
 
+        template = self.target.starting_curve(market, pillars, batch.quotes)
+        scheme = template.scheme
         if key in market:
-            atoms = market.owned(key)
-            if len(atoms) != 1:
-                raise ValueError(
-                    f"'{key}' owns {len(atoms)} atoms; a calibration solves exactly one (register the "
-                    "curve as base + one spread, or calibrate the components under their own keys)"
-                )
-            template = atoms[0]
-            if not isinstance(template, ZeroCurve) or not np.array_equal(template.x[1:], x_pillars):
-                raise ValueError(
-                    f"'{key}' owns a curve whose pillars {template.x[1:].tolist()} are not the instruments' "
-                    f"{x_pillars.tolist()}; build it with CurveDefinition.flat_on_pillars(market, instruments)"
-                )
-            scheme = template.scheme
             scheme_label = f"{scheme[1]!r} in {scheme[0].name} space"
             x0 = template.params
 
             def bind(z: FloatArray) -> MarketContext:
                 return market.with_params(key, z)
         else:
-            x_nodes = np.concatenate([[0.0], x_pillars])
-            t = x_pillars / 365.0
-            x0 = batch.quotes.copy()
-            template = self.target.zero_curve(x_nodes, np.concatenate([[1.0], np.exp(-x0 * t)]))
-            scheme = self.target.scheme
             scheme_label = self.target.scheme_label
+            x0 = batch.quotes.copy()
 
             def bind(z: FloatArray) -> MarketContext:
                 return self.target.bind(market, template.with_params(z))
@@ -319,22 +351,7 @@ class CurveCalibrator:
         out = bind(sr.x)
         curve = out.owned(key)[0]  # the solved atom as the market holds it
         residuals = batch.residuals(out)
-        implied = batch.quotes + residuals
-        for i, helper in batch.other:
-            # An extension may scale its residual independently of its quoted value.
-            implied[i] = helper.implied(out)
-        rows = tuple(
-            CalibrationRow(
-                instrument=type(h).__name__.removesuffix("Helper"),
-                pillar_date=date,
-                kind=h.quote.kind,
-                quote=float(quote),
-                implied=float(value),
-                projection_keys=getattr(h, "projection_keys", ()),
-                discount_keys=getattr(h, "discount_keys", ()),
-            )
-            for h, date, quote, value in zip(helpers, pillars, batch.quotes, implied, strict=True)
-        )
+        rows = calibration_rows(helpers, pillars, batch, residuals, out)
 
         jac = None
         if jacobian:

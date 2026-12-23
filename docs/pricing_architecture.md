@@ -455,6 +455,35 @@ the other components fixed. This lets a term curve share a SOFR base while fitti
 its own spread. The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_ftp_chain.py)
 shows a sequential solve with shared curves.
 
+#### Fitting coupled curves
+
+Use `JointCalibrator` when the quotes for each curve depend on the other curve.
+Here the Fed Funds swaps discount on SOFR, and the SOFR basis quotes read Fed Funds.
+
+```python
+from quant_toolkit.finance.pricing.calibration import JointCalibrator, spread_helper
+
+sofr, fed = "USD.SOFR.1D", "USD.FEDFUND.1D"
+joint = JointCalibrator(
+    instruments=[
+        swap_helper(rate_index=fed, rate=0.041, tenor="1Y", as_of=as_of),
+        swap_helper(rate_index=fed, rate=0.039, tenor="5Y", as_of=as_of),
+        spread_helper(rate_index=fed, over=sofr, target=sofr, spread=0.001, tenor="1Y", as_of=as_of),
+        spread_helper(rate_index=fed, over=sofr, target=sofr, spread=0.002, tenor="5Y", as_of=as_of),
+    ],
+    targets=[CurveDefinition(sofr, discount_keys=("USD.STDCSA",)), CurveDefinition(fed)],
+    solver=GlobalSolver(),
+).calibrate(base, jacobian=True)
+
+print(joint.report())
+fed_quotes_by_sofr_rates = joint.jacobian[joint.slices[fed], joint.slices[sofr]]
+```
+
+Each target contributes one owned zero curve. Other market parameters stay fixed.
+The slices follow target order, then pillar date, for both quote rows and parameter
+columns. `jacobian=True` adds two batched repricings per parameter for central
+differences at the solution. Omit it when you only need the fitted `joint.market`.
+
 ### 9.3 Tying into a market
 
 `calibrate` returns the solved curve and the market holding it under its key (and under every
