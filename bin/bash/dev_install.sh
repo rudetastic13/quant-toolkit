@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 if [ "${1:-}" = "--deps" ]; then
-  pip install -e packages/common -e packages/finance -e ".[dev,notebook,accel]"
+  pip install -e packages/common -e packages/finance -e ".[dev,notebook]"
 else
   pip install --no-deps -e packages/common -e packages/finance
 fi

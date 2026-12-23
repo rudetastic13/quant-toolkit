@@ -3,13 +3,13 @@ import dataclasses
 from unittest.mock import patch
 
 import numpy as np
-import pytest
 
 from quant_toolkit.common.graph import Run
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
 from quant_toolkit.finance.instruments.leg import FixedCoupon
+from quant_toolkit.finance.instruments.priceable import compile_instruments
 from quant_toolkit.finance.products import Deposit, FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
@@ -172,7 +172,6 @@ class TestCouponMeasures(UnitTest):
         np.testing.assert_array_equal(run["pv"], base)
 
     def test_coupon_and_risk_share_adjoint_only_when_backend_allows(self):
-        pytest.importorskip("numba")
         program = LegPricer().compile([self._swap()], backend=Backend.Numpy)
         engine = program.prepare(self.market, backend=Backend.Numba)
         names = ["pv", "annuity", "par_coupon", "dv01", "zero_ladder"]
@@ -243,6 +242,32 @@ class TestDv01(UnitTest):
         np.testing.assert_allclose(option(self.market, ["dv01"]).get("dv01"), self._bumped(option, "pv"), rtol=1e-5)
         future = SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of, entry_price=96.0)
         np.testing.assert_allclose(future(self.market, ["dv01"]).get("dv01"), self._bumped(future, "pnl"), rtol=1e-5)
+
+    def test_product_gradient_pins_and_primal_reuse(self):
+        option = Swaption(notional=1e6, strike=0.04, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
+        future = SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of, entry_price=96.0)
+        for product, measure in ((option, "pv"), (future, "pnl")):
+            with self.subTest(measure=measure):
+                expected = self._bumped(product, measure)
+                program = compile_instruments([product], backend=Backend.Numba)
+                engine = program.program.prepare(self.market)
+                with (
+                    patch.object(engine, "value_and_grad", wraps=engine.value_and_grad) as gradient,
+                    patch.object(engine, "reprice", wraps=engine.reprice) as reprice,
+                ):
+                    result = program.price(self.market, [measure, "dv01", "zero_ladder"])
+                    gradient.assert_called_once()
+                    reprice.assert_not_called()
+                self.assertEqual(result.gradient_backend, Backend.Numba)
+                np.testing.assert_allclose(result.get("dv01"), expected, rtol=1e-5)
+                numerical = compile_instruments([product], gradient_backend=Backend.Numpy)
+                with self.assertWarnsRegex(RuntimeWarning, "finite differences"):
+                    result = numerical.price(self.market, [measure, "dv01", "zero_ladder"])
+                self.assertEqual(result.gradient_backend, Backend.Numpy)
+                self.assertEqual(result.gradient_method, "finite_difference")
+                self.assertEqual(numerical.risk(self.market).gradient_backend, Backend.Numpy)
+                # Price bumps include third-order terms at the 1bp step.
+                np.testing.assert_allclose(result.get("dv01"), expected, rtol=1e-5)
 
     def test_template_re_expresses_risk_and_leaves_the_rest_alone(self):
         from quant_toolkit.finance.pricing.calibration import Quote, swap_helper

@@ -73,17 +73,23 @@ The engine is *determined*, not *exclusive* — see §5 on validation.
 The numerical-model row is a design proposal. The current JAX implementation
 serves as a validation oracle for supported models and curve schemes.
 
-**Shipped defaults vs this table.** Every pricer ships `default_backend = Numpy` — the
-always-available reference: numba is an optional dependency. `NumbaProgram` takes any curve
-scheme (it consumes `ZeroCurve.log_df_affine`, so the kernel never interpolates) and is keyed
-to the market's pillar geometry; `PricingProgram.prepare` re-prepares when that changes. The
-`Numba` rows above are the *recommended production binding* for
-repeated-book work, selected explicitly at compile (`backend=Backend.Numba`). Analytic
-first-order risk (`SwaptionProgram.risk`, `FuturesProgram.risk`, `NumbaRisk`) always executes
-on the Numba adjoint regardless of the reprice backend — numpy has no adjoint implementation —
-via the cached `PricingProgram.prepare(market, backend=Backend.Numba)`. The §2 guarantee is a
-*model*-level invariant, not an implementation-level one: numpy and numba are two builds of
-the same closed forms, held to machine-precision agreement in CI.
+**Shipped defaults.** Finance requires Numba. NumPy remains the default pricing backend.
+For repeated book valuation, compile with `backend=Backend.Numba` to share one fused
+pricing and gradient pass. The prepared Numba program consumes the curve's affine map and
+rebuilds it when the market's pillar geometry changes.
+
+The pricing engine can supply its own gradient. When it has none, automatic selection uses
+the Numba adjoint for the same cashflow model. Pin the gradient backend at compilation or
+override it on a single gradient call. Pinning NumPy uses central differences and warns
+once per program. An explicit request for finite differences suppresses that warning.
+
+```python
+program = SwapPricer().compile(book, backend=Backend.Numba)
+result = program.price(market, ["pv", "dv01"])
+result.gradient_backend, result.gradient_method  # Backend.Numba, "native"
+native = program.gradient(market, method="native")
+check = program.gradient(market, method="finite_difference", backend=Backend.Numpy)
+```
 
 An engine in another language (PyO3/maturin, or the existing C++ core) registers a program class
 under a new `Backend` in `program_registry`, consuming `KernelInputs` contiguous arrays zero-copy
@@ -125,9 +131,9 @@ Concretely:
    today — see §3), and every `compile` / `price` accepts `backend=None → that default`, one
    idiom across `SwapPricer` / `SwaptionPricer` / `FuturesPricer`.
 2. The **risk layer dispatches through the pricer's model**, never choosing independently.
-   Bump-and-reprice (`Sensitivities`) runs whatever backend priced; the analytic adjoint is
-   Numba-only and reached uniformly through `program.prepare(market, backend=Backend.Numba)` —
-   valid because numpy/numba implement the same closed forms (§3 note).
+   Whole-product bump-and-reprice uses the pricing backend. Curve gradients go through
+   the [engine protocols](engine_and_gradient_protocols.md#21-engine-protocols). The
+   gradient backend supplies the unbumped values used in product chain rules.
 3. **Adding a backend is a registry registration**, not a call-site change — register a program
    class under the new `Backend`; for an option model, register its kernel under
    `(kernel_id, Backend)` next to the existing ones.
@@ -242,14 +248,14 @@ r.greeks.gamma   # [ 7.117e9,  5.789e9 ]
 ### 7.3 The `RiskEngine` — §4's dispatch as one front door
 
 `RiskEngine(program, market)` resolves the risk *method* from what the program and market
-support — `adjoint` (numba installed; any curve scheme) or `bump` (universal fallback) — and
-supports DV01 and ladders either way. The Hessian requires adjoint mode. Pinning `method="bump"` is the §5 cross-check.
+support — `adjoint` (native gradient) or `bump` (universal fallback) — and
+supports DV01 and ladders either way. The book Hessian requires the Numba adjoint. Pinning `method="bump"` is the §5 cross-check.
 
 ```python
 from quant_toolkit.finance.pricing.risk import RiskEngine
 
 risk = RiskEngine(program, market)
-risk.method                 # 'adjoint'  (numba installed)
+risk.method                 # 'adjoint'  (native gradient)
 
 risk.dv01("USD.SOFR.1D")       # [-45,589.44, 19,811.93]   per instrument, +1bp parallel
 lad = risk.ladder("USD.SOFR.1D")

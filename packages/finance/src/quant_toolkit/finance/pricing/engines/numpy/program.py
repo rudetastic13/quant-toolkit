@@ -2,8 +2,8 @@
 
 Reads curves through ``RateGenerator`` on every reprice (no precomputed geometry), groups flows
 by ``rate_kind``, and reduces with ``reduceat``.  It is the correctness reference the faster
-engines are held to, and the one engine that needs no optional dependency.  It has no adjoint:
-risk on this backend is bump-and-reprice (``Sensitivities``).
+engines are held to. It has no native gradient. Automatic risk uses the Numba adjoint,
+and explicitly selecting NumPy for gradients uses central differences.
 """
 from __future__ import annotations
 

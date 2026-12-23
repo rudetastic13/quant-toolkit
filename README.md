@@ -32,7 +32,7 @@ Interest-rate analytics for Python, with an optional Excel add-in.
 # Setup
 
 Conda only supplies the Python interpreter (`conda/pricing/*.yml`); the libraries come from the `pyproject.toml` files.
-Sourcing the script creates/activates the env and installs common, finance and the root package in editable mode with the dev, notebook and accel extras. Install Excel separately.
+Sourcing the script creates/activates the env and installs common, finance and the root package in editable mode with the dev and notebook extras. Install Excel separately.
 The environment and build scripts have matching versions in `bin/bash/*.sh` (Linux, macOS, Git Bash)
 and `bin/powershell/*.ps1` (Windows). conda must be hooked into the shell first (`conda init bash` / `conda init powershell`).
 
@@ -47,8 +47,8 @@ source bin/bash/use_env.sh pricing           # bash / Git Bash
 Installing the library elsewhere:
 
 ```bash
-pip install quant-toolkit                      # common + finance
-pip install "quant-toolkit[accel,oracle]"      # optional: Numba engine, JAX validation oracle
+pip install quant-toolkit                      # common + finance (includes Numba)
+pip install "quant-toolkit[oracle]"            # optional: JAX validation oracle
 pip install "quant-toolkit[test]"              # what the test suite needs; also: dev, notebook, cpp
 ```
 

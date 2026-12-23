@@ -28,8 +28,6 @@ STDCSA = "USD.STDCSA"
 FEDFUND = "USD.FEDFUND.1D"
 AS_OF = Date(2026, 6, 1)
 
-pytest.importorskip("numba")
-
 
 def _quoted(helpers, market):
     for h in helpers:

@@ -7,7 +7,6 @@ moved onto Leg (leg migration stage 3).
 """
 
 from dataclasses import dataclass, replace
-from importlib.util import find_spec
 
 
 import numpy as np
@@ -178,12 +177,11 @@ class TestLoweringEveryShape(UnitTest):
         market = _market()
         reference = program.reprice(market, backend=Backend.Numpy)
         self.assertTrue(np.all(np.isfinite(reference.instrument_pv)))
-        if find_spec("numba"):
-            result = program.reprice(market, backend=Backend.Numba)
-            # Allow sub-cent rounding from different reductions of daily compound factors.
-            np.testing.assert_allclose(result.flow_pv, reference.flow_pv, rtol=1e-11, atol=1e-7)
-            np.testing.assert_allclose(result.instrument_pv, reference.instrument_pv, rtol=1e-11, atol=1e-7)
-            self.assertTrue(np.all(np.isfinite(program.pillar_gradient(market).values)))
+        result = program.reprice(market, backend=Backend.Numba)
+        # Allow sub-cent rounding from different reductions of daily compound factors.
+        np.testing.assert_allclose(result.flow_pv, reference.flow_pv, rtol=1e-11, atol=1e-7)
+        np.testing.assert_allclose(result.instrument_pv, reference.instrument_pv, rtol=1e-11, atol=1e-7)
+        self.assertTrue(np.all(np.isfinite(program.pillar_gradient(market).values)))
 
     def test_cashflow_report_isolation_through_the_leg_pricer(self):
         shapes = _shapes()

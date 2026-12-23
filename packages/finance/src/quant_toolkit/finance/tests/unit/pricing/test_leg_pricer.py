@@ -35,9 +35,6 @@ def _window(instrument):
 @pytest.mark.unit
 @pytest.mark.parametrize("backend", [Backend.Numpy, Backend.Numba], ids=lambda backend: backend.name)
 def test_editing_cashflow_report_preserves_compiled_inputs_and_repricing(backend: Backend) -> None:
-    if backend == Backend.Numba:
-        pytest.importorskip("numba")
-
     market = _market()
     deposit = Deposit(rate=0.04, tenor="6M", as_of=AS_OF, notional=100.0)
     program = LegPricer().compile([deposit], backend=backend)

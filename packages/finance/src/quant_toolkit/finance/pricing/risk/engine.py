@@ -3,12 +3,9 @@
 docs/engine_selection.md fixes the policy: the risk *method* is determined by what the
 program and market support, never chosen ad hoc at the call site.
 
-- ``adjoint`` — numba installed: exact first-order ladders from one fused pass (linear
-  books via :class:`NumbaRisk`, swaptions via the chained forward/annuity adjoint in
-  ``SwaptionProgram.risk``), and FD-of-gradient gamma.  Any interpolation scheme — the
-  curve hands the kernel its exact affine map (``ZeroCurve.log_df_affine``).
-- ``bump`` — the universal fallback: central-difference bump-and-reprice over the same
-  compiled program.  Any backend, no numba.
+Native engines supply analytic ladders. A gradient backend without native support
+uses central differences of the underlying cashflows. An explicit bump request
+independently reprices the full product for comparison.
 
 ``method="auto"`` (default) resolves per the above; pass ``"adjoint"`` / ``"bump"`` to pin
 one explicitly (``bump`` is how the adjoint is cross-checked in CI).  Futures are not
@@ -27,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from quant_toolkit.finance.pricing.engines.layout import ParamLayout
+from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.pricers.protocol import Program
 from quant_toolkit.finance.pricing.risk.pillar import PillarRisk, pillar_risk
@@ -76,18 +74,21 @@ class RiskEngine:
         self.market = market
         self.template = template
         self.bp = float(bp)
+        self.gradient_backend: Backend | None = None
+        self._requested_method = method
         self.method = self._resolve(method)
         self._bound: BoundRiskTemplate | None = None
 
     def with_market(self, market) -> RiskEngine:
         """The same program, template and method against another market; the template rebinds if the curves moved."""
-        out = RiskEngine(self.program, market, template=self.template, bp=self.bp, method=self.method)
-        out._bound = self._bound
+        out = RiskEngine(self.program, market, template=self.template, bp=self.bp, method=self._requested_method)
+        if out.gradient_backend == self.gradient_backend:
+            out._bound = self._bound
         return out
 
     # -- template ------------------------------------------------------------------------
     def pillar_risk(self, *, labels=None) -> PillarRisk:
-        """``∂PV/∂z`` per curve block from the analytic adjoint (the only thing a template consumes)."""
+        """``∂PV/∂z`` per curve block using the selected gradient engine."""
         return pillar_risk(self.program, self.market, labels=labels)
 
     def bound(self, template: RiskTemplate | None = None) -> BoundRiskTemplate:
@@ -96,7 +97,7 @@ class RiskEngine:
         if template is None:
             raise ValueError("RiskEngine needs a template: pass template= here or at construction")
         if self._bound is None or self._bound.template is not template or not self._bound.matches(self.market):
-            self._bound = template.bind(self.market)
+            self._bound = template.bind(self.market, backend=self.gradient_backend)
         return self._bound
 
     def quote_risk(self, template: RiskTemplate | None = None, *, labels=None) -> QuoteRisk:
@@ -106,11 +107,17 @@ class RiskEngine:
     def _resolve(self, method: str) -> str:
         if method not in ("auto", "adjoint", "bump"):
             raise ValueError("method must be 'auto', 'adjoint', or 'bump'")
-        if method != "auto":
+        if method == "bump":
             return method
-        from quant_toolkit.finance.pricing import risk
-
-        return "bump" if risk.NumbaRisk is None else "adjoint"
+        legs = self.program if isinstance(self.program, PricingProgram) else getattr(self.program, "program", None)
+        if isinstance(legs, PricingProgram):
+            self.gradient_backend = legs.native_backend(self.market)
+            if self.gradient_backend is None:
+                if method == "adjoint":
+                    raise NotImplementedError("adjoint requires a native gradient on the selected backend")
+                self.gradient_backend = legs.gradient_backend or legs.backend
+                return "bump"
+        return "adjoint"
 
     # -- measures -----------------------------------------------------------------------
     def _block(self, curve_name: str) -> tuple[ParamLayout, str]:
@@ -120,7 +127,7 @@ class RiskEngine:
     def ladder(self, curve_name: str) -> CurveRiskReport:
         """Key-rate ladder across the pillars of the block ``curve_name`` reports under, per instrument."""
         layout, block = self._block(curve_name)
-        if self.method == "adjoint":
+        if self._requested_method != "bump":
             gradient = self.program.pillar_gradient(self.market)
             grid = gradient.values[:, gradient.layout.block_slice(curve_name)] * self.bp
         else:
@@ -134,7 +141,7 @@ class RiskEngine:
 
     def dv01(self, curve_name: str) -> FloatArray:
         """Parallel DV01 per instrument (PV change for a +1bp move of the whole block)."""
-        if self.method == "adjoint":
+        if self._requested_method != "bump":
             return self.ladder(curve_name).dv01
         _, block = self._block(curve_name)
         up = self._pv(self.market.bump(block, self.bp))
@@ -153,6 +160,8 @@ class RiskEngine:
                 f"curve gamma is implemented for leg programs only, not {type(self.program).__name__} "
                 "(option vol/rate cross terms are not implemented)"
             )
+        if self.gradient_backend != Backend.Numba:
+            raise NotImplementedError("matrix gamma requires the Numba adjoint")
         from quant_toolkit.finance.pricing.risk.adjoint import NumbaRisk
 
         return NumbaRisk(self.program, self.market, self.bp).gamma(curve_name, step=step)

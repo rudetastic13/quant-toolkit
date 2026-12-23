@@ -60,7 +60,6 @@ def production_market() -> MarketContext:
 class TestRiskTemplateRegression(UnitTest):
 
     def setUp(self):
-        pytest.importorskip("numba")
         self.market = production_market()
         # This frozen book and its 15M/18M/21M template quotes use back stubs.
         registry = ConventionRegistry(conventions=Registry("risk template"))

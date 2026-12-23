@@ -54,7 +54,7 @@ def _scatter(row: FloatArray, source: ParamLayout, target: ParamLayout, into: Fl
 
 
 def template_jacobian(
-    helpers: Sequence, market, *, curves: Sequence[str] | None = None, backend: Backend = Backend.Numba
+    helpers: Sequence, market, *, curves: Sequence[str] | None = None, backend: Backend | None = None
 ) -> PillarRisk:
     """``∂implied_k/∂z`` for every helper, over every curve block the helpers touch.
 
@@ -68,7 +68,7 @@ def template_jacobian(
         must be among them; blocks no helper touches are zero columns.  Default: the touched
         blocks in order of first appearance.
     backend : Backend
-        Only ``Numba`` has the adjoint.
+        Pin the gradient backend. Omit for automatic selection.
 
     Returns
     -------
@@ -76,13 +76,8 @@ def template_jacobian(
         ``values`` is ``J_T`` (K, P); ``pv`` is each helper's implied quote; ``labels`` name the
         rows (``"USD.SOFR.1D 2028-06-01"`` by default).
     """
-    from quant_toolkit.finance.pricing.engines.numba.program import NumbaProgram
     from quant_toolkit.finance.instruments.priceable import compile_instruments
 
-    if Backend(backend) != Backend.Numba:
-        raise NotImplementedError(
-            f"template_jacobian needs the Numba adjoint; backend {Backend(backend).name} has none"
-        )
     helpers = list(helpers)
     if not helpers:
         raise ValueError("template_jacobian needs at least one helper")
@@ -94,12 +89,11 @@ def template_jacobian(
     if others:
         raise NotImplementedError(f"no template Jacobian for helper type {type(others[0]).__name__}")
 
-    swap_numba = futures_program = None
+    swap_program = futures_program = None
     names: list[str] = [h.curve for h in helpers]
     if swaps:
-        inputs = compile_swap_quotes([h for _, h in swaps]).inputs
-        swap_numba = NumbaProgram(inputs, market)
-        names += list(inputs.curve_names)
+        swap_program = compile_swap_quotes([h for _, h in swaps])
+        names += list(swap_program.inputs.curve_names)
     if futures:
         futures_program = compile_instruments([h.future for _, h in futures])
         names += list(futures_program.program.inputs.curve_names)
@@ -117,8 +111,8 @@ def template_jacobian(
     implied = np.empty(len(helpers), dtype=np.float64)
 
     if swaps:
-        result = swap_numba.value_and_grad(market)
-        ki = swap_numba.inputs
+        result = swap_program.gradient(market, backend=backend)
+        ki = swap_program.inputs
         flow_gradient = result.cashflow_index_gradient + result.cashflow_funding_gradient
         leg_gradient = np.add.reduceat(flow_gradient, ki.leg_offsets, axis=0)
         leg_pv = result.primal.leg_pv
@@ -128,18 +122,18 @@ def template_jacobian(
             fixed_pv, float_pv = float(leg_pv[fixed].sum()), float(leg_pv[floating].sum())
             fixed_g, float_g = leg_gradient[fixed].sum(axis=0), leg_gradient[floating].sum(axis=0)
             row = -(float_g * fixed_pv - float_pv * fixed_g) / (fixed_pv * fixed_pv)
-            _scatter(row, swap_numba.layout, layout, rows[k])
+            _scatter(row, result.layout, layout, rows[k])
             implied[k] = -float_pv / fixed_pv
 
     if futures:
-        risk = futures_program.risk(market)
-        numba = futures_program.program.prepare(market, backend=Backend.Numba)
-        rates = futures_program.program.reprice(market).rate
+        result = futures_program.program.gradient(market, backend=backend)
+        risk = futures_program.risk_from_gradient(result)
+        rates = result.primal.rate
         for i, (k, h) in enumerate(futures):
-            _scatter(risk.rate_gradient[i], numba.layout, layout, rows[k])
+            _scatter(risk.rate_gradient[i], result.layout, layout, rows[k])
             implied[k] = float(rates[i]) + h.convexity_adjustment(market)
             if callable(h.convexity):
-                for key in numba.layout.blocks:
+                for key in result.layout.blocks:
                     h.add_convexity_gradient(market, key, rows[k, layout.block_slice(key)])
 
     for k, h in money:
@@ -159,11 +153,13 @@ def template_jacobian(
     return out
 
 
-def calibration_jacobian(helpers: Sequence, target_name: str, market, curve=None) -> FloatArray:
+def calibration_jacobian(
+    helpers: Sequence, target_name: str, market, curve=None, *, backend: Backend | None = None
+) -> FloatArray:
     """``∂implied/∂z`` over the parameters ``target_name`` owns: the calibrator's Jacobian.
 
     ``curve`` is accepted for backward compatibility and ignored.
     """
-    jac = template_jacobian(helpers, market)
+    jac = template_jacobian(helpers, market, backend=backend)
     block = ParamLayout.build(market, [target_name]).block_of(target_name)
     return np.ascontiguousarray(jac.block(block))

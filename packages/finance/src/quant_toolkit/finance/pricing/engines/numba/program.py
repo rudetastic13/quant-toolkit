@@ -30,6 +30,7 @@ from numba import njit
 
 from quant_toolkit.finance.instruments.enums import MarginTreatment
 from quant_toolkit.finance.pricing.engines.layout import ParamLayout
+from quant_toolkit.finance.pricing.engines.protocol import GradientResult as NumbaAdjointResult
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 from quant_toolkit.finance.pricing.types import RateKind
 
@@ -269,51 +270,6 @@ def _execute(
         instrument_funding_grad,
         df,
     )
-
-
-@dataclass(frozen=True)
-class NumbaAdjointResult:
-    """Primal values and exact zero-rate gradients from one fused Numba execution."""
-
-    primal: KernelResult
-    cashflow_index_gradient: np.ndarray
-    cashflow_funding_gradient: np.ndarray
-    instrument_index_gradient: np.ndarray
-    instrument_funding_gradient: np.ndarray
-    layout: ParamLayout
-
-    @property
-    def curve_names(self) -> tuple[str, ...]:
-        return tuple(self.layout.column_maps)
-
-    def curve_slice(self, curve_name: str) -> slice:
-        """Columns of the block ``curve_name`` reports under: its own block when it owns parameters
-        (``USD.FEDFUND.1D`` → its spread), otherwise the block owning its atom (``USD.STDCSA`` → SOFR)."""
-        return self.layout.block_slice(curve_name)
-
-    @property
-    def instrument_total_gradient(self) -> np.ndarray:
-        return self.instrument_index_gradient + self.instrument_funding_gradient
-
-    def cashflow_gradient(self, curve_name: str, *, role: str = "total") -> np.ndarray:
-        sl = self.curve_slice(curve_name)
-        if role == "index":
-            return self.cashflow_index_gradient[:, sl]
-        if role == "funding":
-            return self.cashflow_funding_gradient[:, sl]
-        if role == "total":
-            return self.cashflow_index_gradient[:, sl] + self.cashflow_funding_gradient[:, sl]
-        raise ValueError("role must be 'index', 'funding', or 'total'")
-
-    def instrument_gradient(self, curve_name: str, *, role: str = "total") -> np.ndarray:
-        sl = self.curve_slice(curve_name)
-        if role == "index":
-            return self.instrument_index_gradient[:, sl]
-        if role == "funding":
-            return self.instrument_funding_gradient[:, sl]
-        if role == "total":
-            return self.instrument_index_gradient[:, sl] + self.instrument_funding_gradient[:, sl]
-        raise ValueError("role must be 'index', 'funding', or 'total'")
 
 
 @dataclass(frozen=True)

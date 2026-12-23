@@ -10,7 +10,7 @@ What a pricer pins down
 -----------------------
 - ``default_backend``: the engine it binds (see ``docs/engine_selection.md``); every ``compile`` /
   ``price`` takes ``backend=None`` meaning that default.
-- ``compile(instruments, *, backend=None) -> Program``: compile once.
+- ``compile(instruments, *, backend=None, gradient_backend=None) -> Program``: compile once.
 - ``price(instruments, market, *, backend=None) -> result``: compile and reprice in one call.
 
 What a program pins down
@@ -21,7 +21,7 @@ What a program pins down
   products, ``FuturesPricingResult``, ``SwaptionPricingResult``).  Results differ per product on
   purpose, but each exposes ``value``, the one number per position that risk differentiates.
   ``requests`` names the measures wanted; ``None`` is the base set (the result's own fields).
-  On-demand measures (risk ladders, registered in ``measure_registry``) cost an adjoint pass and are
+  On-demand measures (risk ladders, registered in ``measure_registry``) share a gradient and are
   computed only when named.  Keyword ``settings`` steer the measures that need a choice
   (``curve="USD.STDCSA"`` for ``dv01``); an unknown setting is a ``TypeError``.  ``template=`` (a
   ``RiskTemplate``, bound or not) re-expresses the risk measures as risk to the template's quotes:
@@ -33,7 +33,7 @@ What a program pins down
   list can be sent to a mixed book: a measure this product does not answer is skipped and reads back
   as ``None`` from ``result.get(name)``.  Only a name no product answers raises (a typo).
 - ``pillar_gradient(market) -> PillarGradient``: ``d value / d z`` over every curve parameter, from
-  the analytic adjoint.  This is what ``pillar_risk`` and ``RiskEngine`` consume, so neither names a
+  the selected gradient engine.  This is what ``pillar_risk`` and ``RiskEngine`` consume, so neither names a
   concrete program.
 
 ``reprice`` is not part of this protocol: it is the engine-level primitive (``PricingProgram.reprice``
@@ -57,6 +57,9 @@ ProgramT_co = TypeVar("ProgramT_co", covariant=True)
 ResultT_co = TypeVar("ResultT_co", covariant=True)
 
 
+CURVE_MEASURES = frozenset({"zero_ladder", "dv01", "gamma_1bp", "gamma_ladder"})
+
+
 @dataclass(frozen=True)
 class PillarGradient:
     """A program's first-order curve risk at one market.
@@ -74,6 +77,8 @@ class PillarGradient:
     layout: Any
     values: np.ndarray
     value: np.ndarray
+    backend: Backend | None = None
+    method: str | None = None
 
 
 _known_measures: set[str] = set()
@@ -120,9 +125,10 @@ class MeasureContext:
         if template is None:
             return None
         if "bound_template" not in self.cache:
-            bound = template if hasattr(template, "quote_risk") else template.bind(market)
+            backend = self.cache.get("gradient_backend")
+            bound = template if hasattr(template, "quote_risk") else template.bind(market, backend=backend)
             if not bound.matches(market):
-                bound = bound.template.bind(market)
+                bound = bound.template.bind(market, backend=backend)
             self.cache["bound_template"] = bound
         return self.cache["bound_template"]
 
@@ -346,7 +352,15 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
     if step <= 0.0:
         raise ValueError("gamma_step must be positive")
     base = context.gradient(program, market)
+    if base.method == "finite_difference":
+        raise NotImplementedError("parallel gamma requires native gradients to avoid nested finite differences")
     bound = context.bound_template(market)
+
+    def shocked_gradient(shocked: Any) -> PillarGradient:
+        if base.backend is None:
+            return program.pillar_gradient(shocked)
+        return program.pillar_gradient(shocked, backend=base.backend)
+
     rebind = bool(context.settings.get("rebind_template", False))
     n = base.values.shape[0]
     chosen = context.settings.get("curve")
@@ -378,8 +392,8 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
                 raise
             continue
         if bound is None:
-            up = program.pillar_gradient(market.bump(block, step)).values
-            down = program.pillar_gradient(market.bump(block, -step)).values
+            up = shocked_gradient(market.bump(block, step)).values
+            down = shocked_gradient(market.bump(block, -step)).values
             ladder[rows] = (up[rows] - down[rows]) * scale
             scalar[rows] = ladder[rows][:, base.layout.block_slice(block)].sum(axis=1)
             continue
@@ -388,10 +402,10 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
                 raise KeyError(f"the template has no quote on '{name}'")
             continue
         market_up, market_down = _quote_move(bound, market, columns, step), _quote_move(bound, market, columns, -step)
-        bound_up = bound.template.bind(market_up) if rebind else bound
-        bound_down = bound.template.bind(market_down) if rebind else bound
-        risk_up = bound_up.quote_risk(pillar(program.pillar_gradient(market_up)))
-        risk_down = bound_down.quote_risk(pillar(program.pillar_gradient(market_down)))
+        bound_up = bound.template.bind(market_up, backend=base.backend) if rebind else bound
+        bound_down = bound.template.bind(market_down, backend=base.backend) if rebind else bound
+        risk_up = bound_up.quote_risk(pillar(shocked_gradient(market_up)))
+        risk_down = bound_down.quote_risk(pillar(shocked_gradient(market_down)))
         for key, out in fields.items():
             out[rows] = (getattr(risk_up, key)[rows] - getattr(risk_down, key)[rows]) * scale
         for key, out in uncovered.items():
@@ -480,7 +494,7 @@ class Program(Protocol):
 
     def price(self, market: Any, requests: Sequence[str] | None = None, **settings: Any) -> Any: ...
 
-    def pillar_gradient(self, market: Any) -> PillarGradient: ...
+    def pillar_gradient(self, market: Any, *, backend: Backend | None = None) -> PillarGradient: ...
 
 
 @runtime_checkable
@@ -490,7 +504,11 @@ class Pricer(Protocol[InstrumentT_contra, ProgramT_co, ResultT_co]):
     default_backend: Backend
 
     def compile(
-        self, instruments: Sequence[InstrumentT_contra], *, backend: Backend | None = None
+        self,
+        instruments: Sequence[InstrumentT_contra],
+        *,
+        backend: Backend | None = None,
+        gradient_backend: Backend | None = None,
     ) -> ProgramT_co: ...
 
     def price(

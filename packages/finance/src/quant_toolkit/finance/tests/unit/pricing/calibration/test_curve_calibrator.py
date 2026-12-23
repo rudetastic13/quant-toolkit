@@ -199,6 +199,14 @@ class TestCurveCalibrator(UnitTest):
             )
         self.assertIn("RateLinear", str(ctx.exception))
 
+    def test_calibration_can_pin_a_numerical_jacobian(self):
+        calibrator = CurveCalibrator(self.helpers, GlobalSolver(), self.defn)
+        native = calibrator.calibrate(self.base, jacobian=True)
+        with self.assertWarnsRegex(RuntimeWarning, "finite differences"):
+            numerical = calibrator.calibrate(self.base, jacobian=True, jacobian_backend=Backend.Numpy)
+        # Same tolerance as the independent implied-quote bumps below.
+        np.testing.assert_allclose(numerical.jacobian, native.jacobian, rtol=1e-6, atol=1e-8)
+
     def test_numba_jacobian_on_any_scheme_matches_finite_differences(self):
         # The Numba adjoint consumes the curve's exact affine map, so the calibration
         # Jacobian is available for every scheme, not only LogLinearDF.

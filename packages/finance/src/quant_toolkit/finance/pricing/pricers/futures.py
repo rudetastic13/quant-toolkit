@@ -9,11 +9,12 @@ import numpy as np
 from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.priceable import pricer_registry
 from quant_toolkit.finance.products import SofrFuture
-from quant_toolkit.finance.pricing.engines import select_backend
+from quant_toolkit.finance.pricing.engines import GradientResult, select_backend
 from quant_toolkit.finance.instruments.resolver import funding_curve_name
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.pricers.legs import leg_spec
 from quant_toolkit.finance.pricing.pricers.protocol import (
+    CURVE_MEASURES,
     PillarGradient,
     declare_measures,
     dv01_from,
@@ -42,7 +43,10 @@ class FuturesPricingResult:
     pnl: np.ndarray
     forward_rate: np.ndarray
     convexity: np.ndarray
-    extras: dict[str, Any] = field(default_factory=dict)   # on-demand measures, by request name
+    extras: dict[str, Any] = field(default_factory=dict)  # on-demand measures, by request name
+
+    gradient_backend: Backend | None = None
+    gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {
         "rate": "model_rate", "price": "model_price", "pnl": "pnl",
@@ -70,6 +74,8 @@ class FuturesRiskResult:
     rate_gradient: np.ndarray
     price_gradient: np.ndarray
     pnl_gradient: np.ndarray
+    gradient_backend: Backend | None = None
+    gradient_method: str | None = None
 
 
 class FuturesProgram:
@@ -81,7 +87,7 @@ class FuturesProgram:
 
     measures = declare_measures(FuturesPricingResult.fields)
 
-    def __init__(self, futures: list[SofrFuture], backend: Backend):
+    def __init__(self, futures: list[SofrFuture], backend: Backend, *, gradient_backend: Backend | None = None):
         if not futures:
             raise ValueError("FuturesPricer requires at least one future")
         self.futures = tuple(futures)
@@ -94,7 +100,7 @@ class FuturesProgram:
         for inst, future in enumerate(futures):
             discount = funding_curve_name(future.currency, future.funding_id)
             legs.append(leg_spec(future.leg, 1.0, discount, str(future.rate_index), inst))
-        self.program = PricingProgram(compile_portfolio(legs), backend=backend)
+        self.program = PricingProgram(compile_portfolio(legs), backend=backend, gradient_backend=gradient_backend)
 
     @property
     def n_positions(self) -> int:
@@ -103,27 +109,35 @@ class FuturesProgram:
     def price(self, market, requests: Sequence[str] | None = None, **settings) -> FuturesPricingResult:
         """Price the strip. One price basis point is 0.01 price points."""
         asked = resolve_requests(requests, self.measures, FuturesPricingResult.fields)
-        raw = self.program.reprice(market)
-        rate = raw.rate + self._convexity
-        price = 100.0 * (1.0 - rate)
-        pnl = (price - self._entry) / 0.01 * self._point_value * self._contracts
-        result = FuturesPricingResult(
-            model_rate=rate, model_price=price, pnl=pnl, forward_rate=raw.rate, convexity=self._convexity.copy()
-        )
-        result.extras.update(on_demand(self, market, asked, settings=settings))
+        gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
+        raw = self.program.pricing_kernel(market, gradient)
+        result = self._prices(raw.rate, gradient)
+        cache = {}
+        if gradient is not None:
+            cache = {"pillar_gradient": self._pillar(gradient, result.value), "gradient_backend": gradient.backend}
+        result.extras.update(on_demand(self, market, asked, cache, settings))
         return result
 
-    def risk(self, market, curve: str | None = None) -> FuturesRiskResult:
-        """Analytic rate, price, and P&L gradients from the Numba projection adjoint.
+    def _prices(self, forward: np.ndarray, gradient: GradientResult | None = None) -> FuturesPricingResult:
+        rate = forward + self._convexity
+        price = 100.0 * (1.0 - rate)
+        pnl = (price - self._entry) / 0.01 * self._point_value * self._contracts
+        return FuturesPricingResult(
+            model_rate=rate,
+            model_price=price,
+            pnl=pnl,
+            forward_rate=forward,
+            convexity=self._convexity.copy(),
+            gradient_backend=gradient.backend if gradient else None,
+            gradient_method=gradient.method if gradient else None,
+        )
 
-        Over the block ``curve`` reports under, or over every parameter block of the prepared
-        program when ``curve`` is ``None`` (the layout is ``self.program.prepare(market,
-        backend=Backend.Numba).layout``).  Always runs on the Numba adjoint regardless of the
-        reprice backend (numpy has no analytic adjoint).  An expired contract (settled before the
-        origin) has a zero gradient.
-        """
-        numba_program = self.program.prepare(market, backend=Backend.Numba)
-        adjoint = numba_program.value_and_grad(market)
+    def risk(self, market, curve: str | None = None) -> FuturesRiskResult:
+        """Rate, price and P&L gradients over one curve block or the entire layout."""
+        return self.risk_from_gradient(self.program.gradient(market), curve)
+
+    def risk_from_gradient(self, adjoint: GradientResult, curve: str | None = None) -> FuturesRiskResult:
+        """Recover rate sensitivity from the live, unit-notional projection rows."""
         flow_grad = adjoint.cashflow_index_gradient if curve is None else adjoint.cashflow_gradient(curve, role="index")
         ki = self.program.inputs
         discount = adjoint.primal.df  # zero for an expired flow: its gradient row is zero too
@@ -133,12 +147,17 @@ class FuturesProgram:
         rate_grad[live] = flow_grad[live] / scale[live][:, None]
         price_grad = -100.0 * rate_grad
         pnl_grad = price_grad / 0.01 * self._point_value[:, None] * self._contracts[:, None]
-        return FuturesRiskResult(rate_grad, price_grad, pnl_grad)
+        return FuturesRiskResult(rate_grad, price_grad, pnl_grad, adjoint.backend, adjoint.method)
 
-    def pillar_gradient(self, market) -> PillarGradient:
+    def _pillar(self, gradient: GradientResult, value: np.ndarray) -> PillarGradient:
+        risk = self.risk_from_gradient(gradient)
+        return PillarGradient(gradient.layout, risk.pnl_gradient, value, gradient.backend, gradient.method)
+
+    def pillar_gradient(self, market, *, backend: Backend | None = None) -> PillarGradient:
         """Margined P&L gradient over every curve parameter (no discounting)."""
-        numba = self.program.prepare(market, backend=Backend.Numba)
-        return PillarGradient(numba.layout, self.risk(market).pnl_gradient, self.price(market).value)
+        gradient = self.program.gradient(market, backend=backend)
+        raw = self.program.pricing_kernel(market, gradient)
+        return self._pillar(gradient, self._prices(raw.rate).value)
 
 
 measure(FuturesProgram, "zero_ladder")(pillar_measure)
@@ -164,12 +183,12 @@ def _gamma_ladder(program, market, context):
 
 @register_with(pricer_registry, SofrFuture, overwrite=True)
 class FuturesPricer:
-    # Numpy is the always-available reference (numba is optional); pass Backend.Numba for
-    # the fused hot path.  risk() uses the Numba adjoint either way.
     default_backend = Backend.Numpy
 
-    def compile(self, futures: list[SofrFuture], *, backend: Backend | None = None) -> FuturesProgram:
-        return FuturesProgram(futures, select_backend(backend, self.default_backend))
+    def compile(
+        self, futures: list[SofrFuture], *, backend: Backend | None = None, gradient_backend: Backend | None = None
+    ) -> FuturesProgram:
+        return FuturesProgram(futures, select_backend(backend, self.default_backend), gradient_backend=gradient_backend)
 
     def price(
         self,

@@ -20,7 +20,7 @@ $ErrorActionPreference = "Stop"
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot "..\.."))
 try {
     if ($Deps) {
-        pip install -e packages/common -e packages/finance -e ".[dev,notebook,accel]"
+        pip install -e packages/common -e packages/finance -e ".[dev,notebook]"
     } else {
         pip install --no-deps -e packages/common -e packages/finance
     }

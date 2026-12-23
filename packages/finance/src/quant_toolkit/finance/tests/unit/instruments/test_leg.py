@@ -1,7 +1,6 @@
 """Composed leg contracts, editing semantics, validation and what they compile to."""
 
 from dataclasses import FrozenInstanceError, fields, replace
-from importlib.util import find_spec
 
 import numpy as np
 
@@ -430,11 +429,8 @@ class TestLegCompilation(UnitTest):
         curve = YieldCurve.build(dates, np.array([1.0, np.exp(-0.03 * 5)]), key=INDEX)
         market = MarketContext(origin, {INDEX: curve, FUNDING: curve})
         reference = original.reprice(market, backend=Backend.Numpy)
-        backends = [Backend.Numpy, Backend.Numba] if find_spec("numba") else [Backend.Numpy]
-        if Backend.Numba in backends:
-            np.testing.assert_array_equal(
-                reloaded.pillar_gradient(market).values, original.pillar_gradient(market).values
-            )
+        backends = [Backend.Numpy, Backend.Numba]
+        np.testing.assert_array_equal(reloaded.pillar_gradient(market).values, original.pillar_gradient(market).values)
         for backend in backends:
             with self.subTest(backend=backend):
                 result = reloaded.reprice(market, backend=backend)
