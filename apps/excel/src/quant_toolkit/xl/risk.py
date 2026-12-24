@@ -15,7 +15,7 @@ from quant_toolkit.finance.pricing.risk.basis import LeastSquaresBasis, SchemeBa
 
 from quant_toolkit.xl.solver import CalibrationState, market_of
 from quant_toolkit.xl.core import book, handles
-from quant_toolkit.xl.core.convert import given
+from quant_toolkit.xl.core.convert import given, serials
 from quant_toolkit.xl.core.register import xl_func
 
 _BASES = {"tent": TentBasis, "leastsquares": LeastSquaresBasis, "scheme": SchemeBasis}
@@ -85,7 +85,7 @@ def RiskReport(Portfolio, Market, RiskTemplate=None):  # noqa: N802, N803
     Parameters
     ----------
     Portfolio : str or range
-        A Portfolio handle, or swap handles (compiled on the spot).
+        A Portfolio handle, or instrument handles (compiled on the spot).
     Market : str
         A Calibration handle.
     RiskTemplate : str, optional
@@ -97,7 +97,8 @@ def RiskReport(Portfolio, Market, RiskTemplate=None):  # noqa: N802, N803
         A header row, then per template quote: Quote (label), Pillar (date), Kind, Rate (the
         quote the curve implies), DV01 (portfolio PV change for +1bp on that quote), Hedge
         (notional of that quote's instrument that flattens it). Then three rows: all quotes
-        +1bp, all pillars +1bp, and the largest pillar risk the template leaves unexplained.
+        +1bp, all pillars +1bp (the portfolio's DV01 over every curve), and the largest pillar risk
+        the template leaves unexplained.
 
     Notes
     -----
@@ -108,12 +109,13 @@ def RiskReport(Portfolio, Market, RiskTemplate=None):  # noqa: N802, N803
     state = handles.load(Market)
     market, _ = market_of(state)
     template = book.template_of(RiskTemplate, state)
-    engine = lib.RiskEngine(book.book_of(Portfolio).program, market, template=template)
-    risk = engine.quote_risk()
-    bound = engine.bound()
+    bound = template.bind(market)
+    pillar_risk = book.book_of(Portfolio).price(market, ["zero_ladder"]).pillar_risk
+    risk = bound.quote_risk(pillar_risk)
+    pillar_dv01 = book.dv01(book.by_curve(pillar_risk, market), market, None).sum()
     quote_dv01 = risk.dv01.sum(axis=0)
     hedge = bound.hedge(risk).sum(axis=0)
-    pillars = book.serials([h.pillar_date for h in template.instruments])
+    pillars = serials([h.pillar_date for h in template.instruments])
     unexplained = np.abs(risk.unexplained.sum(axis=0)).max(initial=0.0) * book.BP
 
     rows: list[list] = [["Quote", "Pillar", "Kind", "Rate", "DV01", "Hedge"]]
@@ -122,6 +124,6 @@ def RiskReport(Portfolio, Market, RiskTemplate=None):  # noqa: N802, N803
             [label, pillars[k], risk.kinds[k].name, float(bound.implied[k]), float(quote_dv01[k]), float(hedge[k])]
         )
     rows.append(["Total (all quotes +1bp)", "", "", "", float(quote_dv01.sum()), ""])
-    rows.append(["Pillar DV01 (all pillars +1bp)", "", "", "", float(risk.pillar_parallel.sum() * book.BP), ""])
+    rows.append(["Pillar DV01 (all pillars +1bp)", "", "", "", float(pillar_dv01), ""])
     rows.append(["Unexplained (largest pillar)", "", "", "", float(unexplained), ""])
     return np.array(rows, dtype=object)

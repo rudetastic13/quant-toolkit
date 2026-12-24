@@ -5,7 +5,7 @@ Excel as ``QuantToolkit.<Group>.<Name>`` with CamelCase arguments:
 
 - ``dates``      — ``QuantToolkit.Dates.*``: business-day and term arithmetic, IMM dates, schedules.
 - ``products``   — ``QuantToolkit.IRProducts.*``: instruments, returned as handles.
-- ``solver``     — ``QuantToolkit.Solver.*``: calibration quotes and ``Calibrate``.
+- ``solver``     — ``QuantToolkit.Solver.*``: calibration quotes, ``Calibrate`` and swaption vols.
 - ``curves``     — ``QuantToolkit.Curves.*``: discount factors and rates off a calibration.
 - ``pricing``    — ``QuantToolkit.Pricing.*``: a compiled portfolio and the measures requested of it.
 - ``risk``       — ``QuantToolkit.Risk.*``: risk templates and the risk report.

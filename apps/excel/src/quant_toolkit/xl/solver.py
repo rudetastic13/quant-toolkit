@@ -4,14 +4,15 @@ One quote function per instrument type, each returning a handle; ``Calibrate`` t
 (or a ``List`` handle) of them and returns a ``Calibration`` handle. That handle carries the
 market with the solved curve registered, so the ``QuantToolkit.Curves`` and
 ``QuantToolkit.Pricing`` functions take it directly, and so does a later ``Calibrate`` that
-builds a second curve on top of it.
+builds a second curve on top of it. ``SwaptionVols`` returns the same handle with vols added.
 
 Quotes are dated like the swaps: ``Effective`` is a date or a term from ``AsOf`` (``"2BD"``),
 ``Maturity`` a date or a term from the effective date (``"5Y"``).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -19,13 +20,13 @@ from quant_toolkit.finance.conventions.keys import CurveKey as _Key
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
+from quant_toolkit.finance.markets.vols import FlatVolSurface, GridVolSurface, ModelVolCube, VolNamespace, VolUnits
 from quant_toolkit.finance.pricing import calibration as cal
 
 from quant_toolkit.xl.core import handles
-from quant_toolkit.xl.core.convert import date_or_term, enum_member, given
+from quant_toolkit.xl.core.convert import date_or_term, enum_member, given, serials
 from quant_toolkit.xl.core.register import xl_func
 
-_EPOCH_SERIAL = Date.fromordinal(0).to_excel()
 _SOLVERS = {"global": cal.GlobalSolver, "bootstrap": cal.Bootstrapper}
 
 
@@ -246,14 +247,15 @@ def SwapQuote(Rate, RateIndex, Effective, Maturity, AsOf=None):  # noqa: N802, N
 
 @xl_func("Solver")
 def SpreadQuote(Spread, RateIndex, OverIndex, Effective, Maturity, AsOf=None):  # noqa: N802, N803
-    """Basis quote for calibration: one index's par swap rate minus another's, on the same dates.
+    """Basis swap quote for calibration: the spread over one index that is worth another index flat.
 
     Returns a SpreadQuote handle. Used to solve RateIndex as a spread curve over OverIndex.
 
     Parameters
     ----------
     Spread : float
-        Par rate of the RateIndex swap minus par rate of the OverIndex swap, as a decimal (0.0005 for 5bp).
+        Spread added to OverIndex to match RateIndex flat, as a decimal (0.0005 for 5bp). Negative if RateIndex
+        is the lower rate.
     RateIndex : str
         The index being calibrated, as a curve key.
     OverIndex : str
@@ -279,7 +281,7 @@ def SpreadQuote(Spread, RateIndex, OverIndex, Effective, Maturity, AsOf=None):  
     helper = cal.spread_helper(
         spread=float(Spread), over=over, **_index(RateIndex), **_dating(Effective, Maturity, AsOf)
     )
-    return _store("SpreadQuote", helper, helper.swap.swap, over)
+    return _store("SpreadQuote", helper, helper.swap)
 
 
 @xl_func("Solver")
@@ -461,15 +463,83 @@ def CalibrationReport(Calibration):  # noqa: N802, N803
     curve = result.market[calibration.key]
     pillars = result.pillar_dates
     rows: list[list] = [["Pillar", "Quote", "Implied", "Error (bp)", "DiscountFactor", "ZeroRate"]]
-    dfs, zeros = curve.discount_factor(pillars), curve.zero_rate(pillars)
-    for i, quote in enumerate(calibration.quotes):
-        implied = quote.implied(result.market)
-        rows.append([
-            float(pillars[i].astype("datetime64[D]").astype(np.int64) + _EPOCH_SERIAL),
-            float(quote.quote.value),
-            float(implied),
-            float(result.residuals[i] * 1e4),
-            float(dfs[i]),
-            float(zeros[i]),
-        ])
+    dates = serials(pillars)
+    for date, row, df, zero in zip(dates, result.rows, curve.discount_factor(pillars), curve.zero_rate(pillars)):
+        rows.append([date, row.quote, row.implied, row.residual_bp, float(df), float(zero)])
     return np.array(rows, dtype=object)
+
+
+def _years(as_of: Date, value) -> float:
+    """Years (Act/365) from ``as_of`` to a date cell, or to the end of a term cell such as ``"5Y"``."""
+    end = date_or_term(value)
+    if not isinstance(end, Date):
+        end = as_of + end
+    return (end.toordinal() - as_of.toordinal()) / 365.0
+
+
+@xl_func("Solver")
+def SwaptionVols(Calibration, Vols, Expiries=None, SwapTenors=None, Units=None, Name=None):  # noqa: N802, N803
+    """Add swaption vols to a calibrated market.
+
+    Returns a Calibration handle: the same curves with the vols added, for pricing swaptions.
+
+    Parameters
+    ----------
+    Calibration : str
+        A Calibration handle. It is not changed; use the handle this returns.
+    Vols : float or range
+        One vol for every option, or a grid with expiries down and swap tenors across. Decimals: 0.0085 is a
+        normal vol of 85bp, 0.25 a lognormal vol of 25%.
+    Expiries : range, optional
+        Option expiry of each row of Vols: terms such as "1Y", or dates. Needed for a grid.
+    SwapTenors : range, optional
+        Swap length of each column of Vols, e.g. "5Y". Needed for a grid.
+    Units : str, optional
+        "Normal" (default; Bachelier) or "Lognormal" (Black). Also picks the option model.
+    Name : str, optional
+        The name swaptions find these vols by. The calibrated curve's key if omitted, which is what a Swaption on
+        that index looks for.
+
+    Returns
+    -------
+    str
+        A Calibration handle.
+
+    Raises
+    ------
+    ValueError
+        If a grid has no Expiries or SwapTenors, or its shape does not match them.
+
+    Notes
+    -----
+    A grid is interpolated linearly in expiry and tenor and held flat beyond its edges. There is
+    no smile: an option's vol does not depend on its strike. Vols already in the market under
+    other names are kept.
+
+    Examples
+    --------
+    ``=QuantToolkit.Solver.SwaptionVols(H4, C6:F9, B6:B9, C5:F5)``
+    """
+    state = handles.load(Calibration, "Calibration")
+    market = state.result.market
+    if isinstance(Vols, np.ndarray):
+        if not given(Expiries) or not given(SwapTenors):
+            raise ValueError("a grid of vols needs Expiries (one per row) and SwapTenors (one per column)")
+        expiries, tenors = (
+            np.array([_years(market.as_of, v) for v in handles.flatten(axis) if given(v)])
+            for axis in (Expiries, SwapTenors)
+        )
+        surface = GridVolSurface(expiries, tenors, Vols.astype(np.float64))
+    else:
+        surface = FlatVolSurface(float(Vols))
+    units = enum_member(VolUnits, Units if given(Units) else "Normal")
+    name = str(Name).strip() if given(Name) else state.key
+
+    vols = deepcopy(market.vols) if market.vols is not None else VolNamespace()
+    vols.rebind(name, ModelVolCube(surface, units))
+    market = MarketContext(market.as_of, market, conventions=market.conventions, vols=vols)
+    market.freeze()
+    return handles.store(
+        "Calibration", replace(state, result=replace(state.result, market=market)),
+        Calibration, Vols, Expiries, SwapTenors, units.name, name,
+    )

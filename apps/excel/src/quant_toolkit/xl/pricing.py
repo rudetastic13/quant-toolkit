@@ -1,15 +1,13 @@
-"""``QuantToolkit.Pricing.*`` worksheet functions (xlOil): price swap handles off a calibrated market.
+"""``QuantToolkit.Pricing.*`` worksheet functions (xlOil): price instrument handles off a calibrated market.
 
-``Portfolio`` compiles a set of swaps once and returns a handle; ``Calculate`` asks that
+``Portfolio`` compiles a set of instruments, of any mix of products, once and returns a handle; ``Calculate`` asks that
 portfolio for any list of measures against a market, one column each. ``PresentValue`` and
-``DV01`` are the single-measure shortcuts, and take either a ``Portfolio`` handle or the swap
-handles themselves.
+``DV01`` are the single-measure shortcuts, and take either a ``Portfolio`` handle or the
+instrument handles themselves.
 """
 from __future__ import annotations
 
 import numpy as np
-
-from quant_toolkit.finance.pricing.risk import RiskEngine
 
 from quant_toolkit.xl.solver import market_of
 from quant_toolkit.xl.core import book, handles
@@ -33,26 +31,28 @@ def _column(values) -> np.ndarray:
 
 @xl_func("Pricing")
 def Portfolio(Instruments):  # noqa: N802, N803
-    """Compile a set of swaps once, for repeated pricing and risk.
+    """Compile a set of instruments once, for repeated pricing and risk.
 
     Returns a Portfolio handle that Calculate, PresentValue, DV01 and RiskReport accept.
 
     Parameters
     ----------
     Instruments : range
-        Swap handles from the IRProducts functions: one cell, a range, or a List handle. Empty cells are skipped.
+        Handles from the IRProducts functions, any mix of products: one cell, a range, or a List handle. Empty
+        cells are skipped.
 
     Returns
     -------
     str
-        A Portfolio handle ("Portfolio;;;3963abe45079"). The same swaps in the same order give the same handle.
+        A Portfolio handle ("Portfolio;;;3963abe45079"). The same instruments in the same order give
+        the same handle.
 
     Raises
     ------
     TypeError
-        If an element is not a swap.
+        If an element is not an instrument.
     ValueError
-        If there are no swaps.
+        If there are no instruments.
 
     Notes
     -----
@@ -60,7 +60,7 @@ def Portfolio(Instruments):  # noqa: N802, N803
     of calibrations without recompiling.
     """
     compiled = book.compile_book(Instruments)
-    return handles.store("Portfolio", compiled, *(s.to_json(indent=None) for s in compiled.swaps))
+    return handles.store("Portfolio", compiled, *(s.to_json(indent=None) for s in compiled.positions))
 
 
 @xl_func("Pricing")
@@ -72,23 +72,34 @@ def Calculate(Portfolio, Market, Measures, CurveKey=None, RiskTemplate=None):  #
     Parameters
     ----------
     Portfolio : str or range
-        A Portfolio handle, or swap handles (compiled on the spot).
+        A Portfolio handle, or instrument handles (compiled on the spot).
     Market : str
         A Calibration handle.
     Measures : str or range
-        Measure names: PV, LegPV, DV01, KeyRate01, Quote01, Unexplained01. Columns follow the order given.
+        Measure names: PV, LegPV, DV01, Index01, Funding01, KeyRate01, Quote01, Unexplained01, ParCoupon,
+        ParSpread, Price, Rate, Forward, Volatility, Delta, Gamma, Vega. Columns follow the order given.
     CurveKey : str, optional
-        The curve DV01 and KeyRate01 bump. The calibrated curve if omitted.
+        The curve whose rates move for DV01, Index01, Funding01 and KeyRate01; every other curve's
+        rates stay put. Every curve if omitted.
     RiskTemplate : str, optional
         A RiskTemplate handle for Quote01 and Unexplained01. The calibration's own quotes if omitted.
 
     Returns
     -------
     table
-        ``PV``: present value. ``LegPV``: ReceiveLegPV and PayLegPV. ``DV01``: PV change for
-        +1bp on every pillar of the curve. ``KeyRate01``: one column per pillar. ``Quote01``:
-        one column per template quote, PV change for +1bp on that quote. ``Unexplained01``:
-        pillar risk the template does not explain, summed.
+        ``PV``: present value; for a future, P&L since its entry price (0 without one).
+        ``LegPV``: ReceiveLegPV and PayLegPV. ``DV01``: PV change for rates +1bp, on ``CurveKey``
+        or on every curve together. ``Index01`` and ``Funding01``: the parts of DV01 that come from
+        projecting the floating rate and from discounting; blank for a swaption, which is not split.
+        ``KeyRate01``: one column per pillar of each curve. ``Quote01``: one column per template quote,
+        PV change for +1bp on that quote. ``Unexplained01``: pillar risk the template does not
+        explain, summed.
+
+        ``ParCoupon``: fixed rate that makes the PV zero. ``ParSpread``: the same for a basis
+        swap's spread. ``Price`` and ``Rate``: a future's model price and rate. ``Forward``,
+        ``Volatility``, ``Delta``, ``Gamma``, ``Vega``: a swaption's forward swap rate, the vol
+        used, and PV derivatives to the forward and the vol, per 1.00. These are blank for a
+        product that does not have them.
 
     Raises
     ------
@@ -98,6 +109,9 @@ def Calculate(Portfolio, Market, Measures, CurveKey=None, RiskTemplate=None):  #
     Notes
     -----
     All 01 measures are the PV change for rates up one basis point, so a receiver is negative.
+    ``DV01`` without a ``CurveKey`` is the sum of ``DV01`` for each curve, and of the ``KeyRate01``
+    columns. This holds however a curve was built, SpreadOver included.
+    Swaption risk to the curve holds the vol at the strike fixed.
 
     Examples
     --------
@@ -105,6 +119,7 @@ def Calculate(Portfolio, Market, Measures, CurveKey=None, RiskTemplate=None):  #
     """
     state = handles.load(Market)
     market, key = market_of(state, CurveKey)
+    key = key if given(CurveKey) else None
     names = [str(m) for m in handles.flatten(Measures) if given(m)]
     if not names:
         raise ValueError(f"no measures requested: use {book.MEASURE_NAMES}")
@@ -113,46 +128,49 @@ def Calculate(Portfolio, Market, Measures, CurveKey=None, RiskTemplate=None):  #
 
 @xl_func("Pricing")
 def PresentValue(Instruments, Market):  # noqa: N802, N803
-    """Present value of each swap, as a column.
+    """Present value of each instrument, as a column.
 
     Parameters
     ----------
     Instruments : str or range
-        A Portfolio handle, a Swap handle, a range of Swap handles, or a List handle.
+        A Portfolio handle, an instrument handle, a range of them, or a List handle.
     Market : str
         A Calibration handle.
 
     Returns
     -------
     column of float
-        One value per swap, in the order given, in the swap's currency.
+        One value per instrument, in the order given, in its own currency. A future's value is
+        its P&L since the entry price, or 0 without one.
     """
     market, _ = market_of(handles.load(Market))
-    return _column(book.book_of(Instruments).program.price(market).instrument_pv)
+    return _column(book.book_of(Instruments).price(market).value)
 
 
 @xl_func("Pricing")
 def DV01(Instruments, Market, CurveKey=None):  # noqa: N802, N803
-    """PV change of each swap for rates up one basis point, as a column.
+    """PV change of each instrument for rates up one basis point, as a column.
 
     Parameters
     ----------
     Instruments : str or range
-        A Portfolio handle, a Swap handle, a range of Swap handles, or a List handle.
+        A Portfolio handle, an instrument handle, a range of them, or a List handle.
     Market : str
         A Calibration handle.
     CurveKey : str, optional
-        Bump only that curve, e.g. "USD.SOFR.1D". Every curve in the market if omitted.
+        Move only that curve's rates, e.g. "USD.SOFR.1D", with every other curve's unchanged.
+        Every curve together if omitted, which is the sum over the curves.
 
     Returns
     -------
     column of float
-        One value per swap, in the order given. A receiver is negative, a payer positive.
+        One value per instrument, in the order given. A receiver is negative, a payer positive.
 
     Notes
     -----
     The bump is +1bp on the zero rate at every pillar, computed analytically (not by repricing).
+    The result does not depend on whether a curve was solved outright or with SpreadOver.
     """
     market, key = market_of(handles.load(Market), CurveKey)
-    engine = RiskEngine(book.book_of(Instruments).program, market)
-    return _column(book.dv01(engine, key if given(CurveKey) else None))
+    risk = book.by_curve(book.book_of(Instruments).price(market, ["zero_ladder"]).pillar_risk, market)
+    return _column(book.dv01(risk, market, key if given(CurveKey) else None))
