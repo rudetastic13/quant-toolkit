@@ -496,7 +496,44 @@ Each mutually dependent group runs one joint solve. Its targets share the same
 entry in `fit.results` and the same diagnostics in `fit.diagnostics`. Jacobians
 cover the parameters fitted by that group, holding upstream fits fixed.
 Each call to `plan.calibrate()` starts a fresh run with the quotes captured at
-compilation. Recompile to change the quotes.
+compilation.
+
+#### Moving quotes without recompiling
+
+Bind the plan once, then fork it for each quote scenario. A fork solves only the
+curves that the moved quotes can affect and shares the other fits.
+
+```python
+bp = 1e-4
+sofr = "USD.SOFR.1D"
+base = plan.bind()
+base_market = base.market                                # solve the base before forking
+
+up = base.fork({sofr: base.quotes[sofr] + bp})           # every SOFR quote
+q = base.quotes[sofr].copy()
+q[2] += bp
+third = base.fork({sofr: q})                             # one quote
+print(third.pending())                                   # groups still to solve
+shocked_market = third.market
+```
+
+- **Layout.** `plan.quotes` and `run.quotes` hold one read-only vector per target in
+  ascending pillar order, whatever the order of the helpers. `plan.pillar_dates` gives the
+  matching dates.
+- **Units.** Use decimal rates and spreads. A futures quote is `(100 - price) / 100`.
+- **Sharing.** A fork reuses only the fits completed before it was created, so read
+  `base.market` first. Affected curves start from the parent's solution. This saves
+  iterations, and the result matches a fresh solve within the solver tolerance.
+- **Live quotes.** Pass a full snapshot with `run = run.fork(snapshot)`. Targets whose
+  quotes did not change trigger no work.
+- **One curve.** `run["USD.SOFR.1D"]` solves only what that curve needs. `run.market` and
+  `run.result` solve everything.
+- **Failures.** A scenario that does not converge raises an error that names its group. It
+  publishes no market and leaves the base and other forks usable.
+
+`plan.bind({key: values})` starts from different quotes, and `plan.bind(jacobian=True)`
+captures Jacobians for the run and all its forks. Compile a new plan to change the
+instruments, valuation date, fixings or external curves.
 
 #### Fitting coupled curves
 

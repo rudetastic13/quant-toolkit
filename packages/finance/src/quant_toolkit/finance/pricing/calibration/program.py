@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
+from functools import cached_property
+from types import MappingProxyType
 from typing import cast
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from quant_toolkit.common.dag import Dag
 from quant_toolkit.common.graph import Graph, Run, View
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
-from quant_toolkit.finance.markets.curves import ZeroCurve
+from quant_toolkit.finance.markets.curves import YieldCurve, ZeroCurve
+from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
 from quant_toolkit.finance.pricing.calibration.calibrator import (
     CalibrationResult,
     CurveCalibrator,
@@ -29,7 +33,8 @@ from quant_toolkit.finance.pricing.calibration.joint import JointCalibrationResu
 from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver
 
 Group = tuple[str, ...]
-Node = Group | str
+# Solve groups, plus the inputs "market", "jacobian", ("quotes", target) and ("start", group).
+Node = Hashable
 Fit = CalibrationResult | JointCalibrationResult
 
 
@@ -59,15 +64,20 @@ def _assemble(base: MarketContext, atoms: Mapping[str, ZeroCurve], fits: Iterabl
 
 @dataclass(frozen=True)
 class CalibrationProgram:
-    """Validated solve order and graph for a snapshot of helpers and a base market.
+    """Validated solve order and compiled quote strips for a set of helpers and a base market.
 
     Groups follow execution order. Dependencies name parameter owners, including
     external curves held fixed. Aliases map funding keys to their providers.
+    Quotes and pillar dates are read-only vectors by target, in ascending pillar
+    order whatever the order of the helpers. Quotes hold the values supplied at
+    compilation. Helpers, dates, fixings and external curves need a new program.
     """
 
     groups: tuple[Group, ...]
     dependencies: dict[str, tuple[str, ...]]
     aliases: dict[str, str]
+    quotes: Mapping[str, NDArray[np.float64]]
+    pillar_dates: Mapping[str, NDArray[np.datetime64]]
     _graph: Graph[Node] = field(repr=False)
     _base: MarketContext = field(repr=False)
     _atoms: dict[str, ZeroCurve] = field(repr=False)
@@ -85,16 +95,120 @@ class CalibrationProgram:
             lines.append(f"{action} {', '.join(group)}{suffix}")
         return "\n".join(lines)
 
+    def bind(
+        self, quotes: Mapping[str | CurveKey, ArrayLike] | None = None, *, jacobian: bool = False
+    ) -> CalibrationRun:
+        """Start an independent run without solving.
+
+        Parameters
+        ----------
+        quotes : mapping, optional
+            Replacement quote vectors by target, laid out like ``quotes``. Other
+            targets keep their compiled values. Use decimal rates and spreads,
+            and ``(100 - price) / 100`` for futures.
+        jacobian : bool
+            Capture each solve's quote Jacobian, here and in every fork.
+        """
+        inputs: dict[Node, object] = {"market": self._base, "jacobian": jacobian}
+        inputs.update((("start", group), None) for group in self.groups)
+        inputs.update((("quotes", key), values) for key, values in self.quotes.items())
+        inputs.update(self._quote_inputs({} if quotes is None else quotes))
+        return CalibrationRun(self, Run(self._graph, inputs))
+
     def calibrate(self, *, jacobian: bool = False) -> CalibrationGraphResult:
         """Execute each group once in a fresh run. Jacobians are local to each solve."""
-        run = Run(self._graph, {"market": self._base, "jacobian": jacobian})
-        fits = cast(dict[Group, Fit], run.get(*self.groups))
-        if len(fits) == 1:
-            fit = fits[self.groups[0]]
-            return CalibrationGraphResult(fit.market, dict.fromkeys(self.groups[0], fit))
+        return self.bind(jacobian=jacobian).result
 
-        market = _assemble(self._base, self._atoms, fits.values())
-        results = {}
+    def _quote_inputs(self, quotes: Mapping[str | CurveKey, ArrayLike]) -> dict[Node, NDArray[np.float64]]:
+        """Copy validated quote vectors into read-only graph inputs."""
+        inputs: dict[Node, NDArray[np.float64]] = {}
+        for name, values in quotes.items():
+            key = str(CurveKey.parse(name))
+            if key not in self.quotes:
+                owner = f" (it is an alias of '{self.aliases[key]}')" if key in self.aliases else ""
+                raise ValueError(f"'{key}' is not a calibration target{owner}")
+            if ("quotes", key) in inputs:
+                raise ValueError(f"duplicate quotes for '{key}'")
+            vector = np.array(values, dtype=np.float64)
+            if vector.shape != self.quotes[key].shape:
+                raise ValueError(
+                    f"'{key}' needs {self.quotes[key].size} quotes in pillar order, got shape {vector.shape}"
+                )
+            if not np.isfinite(vector).all():
+                raise ValueError(f"non-finite calibration quote for '{key}'")
+            vector.flags.writeable = False
+            inputs["quotes", key] = vector
+        return inputs
+
+
+class CalibrationRun:
+    """One set of quotes and the fits solved for it so far. Create it with CalibrationProgram.bind.
+
+    Solves happen on first use. ``run[key]`` solves only the groups that curve
+    reads, while ``market`` and ``result`` solve them all. A failed solve raises
+    without publishing a market, and leaves completed fits and other runs intact.
+    """
+
+    def __init__(self, program: CalibrationProgram, run: Run[Node]) -> None:
+        self._program = program
+        self._run = run
+
+    @property
+    def quotes(self) -> Mapping[str, NDArray[np.float64]]:
+        """Read-only quote vectors by target, in ascending pillar order."""
+        return MappingProxyType({key: self._run["quotes", key] for key in self._program.quotes})
+
+    def pending(self) -> tuple[Group, ...]:
+        """Groups not solved yet, in execution order."""
+        return cast(tuple[Group, ...], self._run.pending(*self._program.groups))
+
+    def fork(self, quotes: Mapping[str | CurveKey, ArrayLike]) -> CalibrationRun:
+        """Replace quote vectors by target and keep every completed fit they cannot affect.
+
+        Vectors use the layout and units of ``quotes``. Unchanged values trigger
+        no work, so a full quote snapshot is a valid argument. Only fits completed
+        before the fork are shared: read ``market`` first when creating several
+        scenarios. Affected groups start from this run's solution, which shortens
+        the solve and moves the answer only within the solver tolerance.
+        """
+        program = self._program
+        changes: dict[Node, object] = dict(program._quote_inputs(quotes))
+        moved = [name for name, values in changes.items() if not np.array_equal(values, self._run[name])]
+        stale = program._graph.dependents(*moved) if moved else frozenset()
+        solved = set(program.groups).difference(self.pending())
+        changes.update((("start", group), self._run[group]) for group in solved & stale)
+        return CalibrationRun(program, self._run.fork(changes))
+
+    def __getitem__(self, key: str | CurveKey) -> YieldCurve:
+        """Return one curve, solving only the groups that own its parameters."""
+        program = self._program
+        name = str(CurveKey.parse(key))
+        if not self.pending():
+            return self.market[name]
+        owners = program._base.leaf_owner()
+        needed = {owners[id(leaf.curve)] for leaf in program._base[name].zero_curve.leaves()}
+        groups = [group for group in program.groups if needed.intersection(group)]
+        return _assemble(program._base, program._atoms, self._fits(groups).values())[name]
+
+    @property
+    def market(self) -> MarketContext:
+        """Frozen market with every target fitted to this run's quotes."""
+        return self.result.market
+
+    def _fits(self, groups: Sequence[Group]) -> dict[Group, Fit]:
+        return cast(dict[Group, Fit], self._run.get(*groups))
+
+    @cached_property
+    def result(self) -> CalibrationGraphResult:
+        """Final market and fits by target, reusing any completed solve."""
+        program = self._program
+        fits = self._fits(program.groups)
+        if len(fits) == 1:
+            fit = fits[program.groups[0]]
+            return CalibrationGraphResult(fit.market, dict.fromkeys(program.groups[0], fit))
+
+        market = _assemble(program._base, program._atoms, fits.values())
+        results: dict[str, Fit] = {}
         for group, fit in fits.items():
             # Do not expose the initial guesses for unrelated branches in a group's market.
             if isinstance(fit, CalibrationResult):
@@ -123,18 +237,30 @@ def _register(
     group: Group,
     needs: tuple[Group, ...],
     calibrator: CurveCalibrator | JointCalibrator,
+    batch: QuoteBatch,
     atoms: Mapping[str, ZeroCurve],
 ) -> None:
     """Register a solver as one graph node, including all its numerical iterations."""
+    start = ("start", group)
+    quotes = tuple(("quotes", key) for key in group)
 
-    @graph.node(group, "market", "jacobian", *needs)
+    @graph.node(group, "market", "jacobian", start, *quotes, *needs)
     def solve(view: View[Node]) -> Fit:
         market = view["market"]
         if len(needs) == 1:
             market = view[needs[0]].market
         elif needs:
             market = _assemble(market, atoms, (view[dep] for dep in needs))
-        return calibrator.calibrate(market, jacobian=view["jacobian"])
+        if view[start] is not None:
+            market = _assemble(market, atoms, (view[start],))
+        strip = batch.with_quotes(np.concatenate([view[name] for name in quotes]))
+        fit = calibrator.calibrate(market, jacobian=view["jacobian"], batch=strip)
+        # Forks share this fit, so an in-place edit must not reach another scenario.
+        solved = fit.solver_result
+        for values in (solved.x, solved.residual_jacobian, fit.residuals, fit.jacobian):
+            if values is not None:
+                values.flags.writeable = False
+        return fit
 
 
 def _aliases(
@@ -178,13 +304,16 @@ def compile_calibration(
     solver: Solver | None = None,
     warn_condition: float = 1e4,
 ) -> CalibrationProgram:
-    """Plan a calibration without solving. Supply an as-of date or a starting market.
+    """Plan a calibration and compile its quote strips. Supply an as-of date or a starting market.
 
     Helpers declare targets and curve reads. Optional definitions override the
     interpolation for new curves and register funding aliases. Pre-register a
     composite to fit its owned spread. Registered curves without quotes stay fixed.
     The default GlobalSolver handles single curves and coupled groups alike.
     """
+    # Quote risk imports the calibration helpers.
+    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+
     if market is None:
         if as_of is None:
             raise ValueError("provide as_of or market")
@@ -208,17 +337,20 @@ def compile_calibration(
     # shared by every solve, including independent branches.
     base = market
     atoms: dict[str, ZeroCurve] = {}
+    quotes: dict[str, NDArray[np.float64]] = {}
+    pillars: dict[str, NDArray[np.datetime64]] = {}
     for key in sorted(strips):
         if key not in definitions:
             definitions[key] = CurveDefinition(key)
         definition = definitions[key]
         strip = strips[key]
         strip.sort(key=lambda h: h.pillar_date)
-        dates = calibration_pillars(strip, market.origin)
-        quotes = np.array([h.quote.value for h in strip], dtype=np.float64)
-        if not np.isfinite(quotes).all():
+        pillars[key] = calibration_pillars(strip, market.origin)
+        quotes[key] = np.array([h.quote.value for h in strip], dtype=np.float64)
+        if not np.isfinite(quotes[key]).all():
             raise ValueError(f"non-finite calibration quote for '{key}'")
-        atoms[key] = definition.starting_curve(market, dates, quotes)
+        atoms[key] = definition.starting_curve(market, pillars[key], quotes[key])
+        pillars[key].flags.writeable = quotes[key].flags.writeable = False
         if key not in base:
             base = base.with_curve(key, atoms[key])
     base, aliases = _aliases(base, definitions, strips)
@@ -232,6 +364,8 @@ def compile_calibration(
     graph = Graph[Node]()
     graph.input("market")
     graph.input("jacobian")
+    for key in strips:
+        graph.input(("quotes", key), same=np.array_equal)
     for group in sorted(set(groups.values())):
         needs = {groups[name] for key in group for name in dependencies[key] if name in groups}
         needs.discard(group)
@@ -244,10 +378,16 @@ def compile_calibration(
             if solver.requires_local_interpolation:
                 raise ValueError(f"mutually dependent targets require a simultaneous solver: {', '.join(group)}")
             calibrator = JointCalibrator(group_helpers, [definitions[key] for key in group], solver, warn_condition)
-        _register(graph, group, tuple(sorted(needs)), calibrator, atoms)
+        batch = QuoteBatch(group_helpers)
+        if isinstance(solver, GlobalSolver) and not batch.other:
+            batch.derivatives = QuoteJacobian(batch, base)
+        graph.input(("start", group))
+        _register(graph, group, tuple(sorted(needs)), calibrator, batch, atoms)
     graph.freeze()
     order = cast(tuple[Group, ...], graph.plan(*groups.values()).steps)
-    return CalibrationProgram(order, dependencies, aliases, graph, base, atoms)
+    return CalibrationProgram(
+        order, dependencies, aliases, MappingProxyType(quotes), MappingProxyType(pillars), graph, base, atoms
+    )
 
 
 def calibrate(

@@ -248,7 +248,7 @@ def solve_quotes(
 
     from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
 
-    prepared = None
+    prepared = batch.derivatives
     cached: tuple[FloatArray, FloatArray, FloatArray] | None = None
 
     def evaluate(z: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
@@ -354,6 +354,7 @@ class CurveCalibrator:
         *,
         jacobian: bool = False,
         jacobian_backend: Backend | None = None,
+        batch: QuoteBatch | None = None,
     ) -> CalibrationResult:
         """Solve for the target key.
 
@@ -361,6 +362,9 @@ class CurveCalibrator:
         Numba path uses the curve's exact affine map and the hand-written swap adjoint, for
         any interpolation scheme; pass ``jacobian_backend=Backend.Jax`` only for validation
         against traced autodiff (log-linear DF atoms only).
+
+        ``batch`` supplies the instruments already compiled in pillar order. Its quotes
+        take precedence over the instruments' own.
         """
         if jacobian_backend is not None:
             jacobian_backend = Backend(jacobian_backend)
@@ -394,7 +398,8 @@ class CurveCalibrator:
         helpers.sort(key=lambda h: h.pillar_date)
         origin = market.origin
         pillars = calibration_pillars(helpers, origin)
-        batch = QuoteBatch(helpers)
+        if batch is None:
+            batch = QuoteBatch(helpers)
 
         template = self.target.starting_curve(market, pillars, batch.quotes)
         scheme = template.scheme

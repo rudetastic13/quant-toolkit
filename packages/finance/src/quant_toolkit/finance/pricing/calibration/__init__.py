@@ -38,6 +38,7 @@ from quant_toolkit.finance.pricing.calibration.joint import JointCalibrationResu
 from quant_toolkit.finance.pricing.calibration.program import (
     CalibrationGraphResult,
     CalibrationProgram,
+    CalibrationRun,
     calibrate,
     compile_calibration,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "calibrate",
     "compile_calibration",
     "CalibrationProgram",
+    "CalibrationRun",
     "CalibrationGraphResult",
     # solvers
     "ResidualFn",

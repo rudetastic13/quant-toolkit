@@ -1,7 +1,12 @@
 """Prepare a pillar-ordered strip once and reprice its quotes at each trial market."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Sequence
+from copy import copy
+from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -19,9 +24,19 @@ from .instruments import (
     compile_swap_quotes,
 )
 
+if TYPE_CHECKING:
+    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+
 
 class QuoteBatch:
-    """Group built-in helpers by calculation and scatter results back into solver order."""
+    """Group built-in helpers by calculation and scatter results back into solver order.
+
+    Quotes are separate from the compiled programs, so with_quotes can price the
+    same strip against new market levels. Set derivatives to share one prepared
+    QuoteJacobian between solves on the same curve geometry.
+    """
+
+    derivatives: QuoteJacobian | None = None
 
     def __init__(self, helpers: Sequence[CalibrationInstrument], *, require_quotes: bool = True) -> None:
         # Risk templates may contain unquoted instruments with NaN market quotes.
@@ -74,6 +89,20 @@ class QuoteBatch:
             self.future_rows = np.array([i for i, _ in futures])
             self.adjustments = np.array([0.0 if callable(h.convexity) else float(h.convexity) for _, h in futures])
             self.dynamic = [(i, h) for i, h in futures if callable(h.convexity)]
+
+    def with_quotes(self, quotes: np.ndarray) -> QuoteBatch:
+        """Replace the quotes, in row order and quote units, and share all compiled programs.
+
+        Custom helpers read their own quote, so they are copied with the new value.
+        """
+        out = copy(self)
+        out.quotes = quotes
+        out.other = []
+        for row, helper in self.other:
+            helper = copy(helper)
+            helper.quote = replace(helper.quote, value=float(quotes[row]))
+            out.other.append((row, helper))
+        return out
 
     def residuals(self, market: MarketContext) -> np.ndarray:
         """Return fresh decimal-rate residuals. Solvers may retain previous evaluations."""
