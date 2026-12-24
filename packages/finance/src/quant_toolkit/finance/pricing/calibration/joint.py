@@ -78,11 +78,15 @@ class JointCalibrator:
     solver: Solver
     warn_condition: float = 1e4
 
-    def calibrate(self, market: MarketContext, *, jacobian: bool = False) -> JointCalibrationResult:
+    def calibrate(
+        self, market: MarketContext, *, jacobian: bool = False, batch: QuoteBatch | None = None
+    ) -> JointCalibrationResult:
         """Fit all targets together, holding other market parameters fixed.
 
         Request the full matrix of implied quote derivatives per unit zero
         rate with jacobian=True. GlobalSolver reuses its final Jacobian for built-in helpers.
+        A supplied batch holds the instruments already compiled in target, then pillar order.
+        Its quotes take precedence over the instruments' own.
         """
         if self.solver.requires_local_interpolation:
             raise ValueError("joint calibration requires a simultaneous solver")
@@ -106,7 +110,8 @@ class JointCalibrator:
             helpers.extend(strip)
 
         dates = np.concatenate(pillars)
-        batch = QuoteBatch(helpers)
+        if batch is None:
+            batch = QuoteBatch(helpers)
         base = market
         x0 = batch.quotes.copy()
         blocks: list[tuple[ZeroCurve, slice]] = []
