@@ -10,8 +10,8 @@ Functions are registered as `QuantToolkit.<Group>.<Name>` with CamelCase argumen
 | Group | Module | Functions |
 |---|---|---|
 | `QuantToolkit.Dates` | `xl/dates.py` | `AddBusinessDays`, `AdjustDate`, `AddTerm`, `SubtractTerm`, `IsBusinessDay`, `NextImmDate`, `PriorImmDate`, `UnadjustedSchedule`, `AdjustedSchedule` |
-| `QuantToolkit.IRProducts` | `xl/products.py` | `FixedFloatSwap`, `OvernightIndexSwap` |
-| `QuantToolkit.Solver` | `xl/solver.py` | `DepositQuote`, `FraQuote`, `SwapQuote`, `SpreadQuote`, `FuturesQuote`, `Calibrate`, `CalibrationReport` |
+| `QuantToolkit.IRProducts` | `xl/products.py` | `FixedFloatSwap`, `OvernightIndexSwap`, `BasisSwap`, `Deposit`, `Fra`, `SofrFuture`, `Swaption` |
+| `QuantToolkit.Solver` | `xl/solver.py` | `DepositQuote`, `FraQuote`, `SwapQuote`, `SpreadQuote`, `FuturesQuote`, `Calibrate`, `CalibrationReport`, `SwaptionVols` |
 | `QuantToolkit.Curves` | `xl/curves.py` | `DiscountFactor`, `ZeroRate`, `ForwardRate`, `Keys` |
 | `QuantToolkit.Pricing` | `xl/pricing.py` | `Portfolio`, `Calculate`, `PresentValue`, `DV01` |
 | `QuantToolkit.Risk` | `xl/risk.py` | `RiskTemplate`, `RiskReport` |
@@ -29,6 +29,10 @@ parsing) and `book.py` (the compiled portfolio and its measures).
 | `src/quant_toolkit/xl/` | the worksheet function modules above |
 | `src/quant_toolkit/xl_installer/` | `quant_toolkit_xl_installer` CLI (prototype) and the `quant_toolkit_xl` launcher |
 | `examples/sofr_swap_demo.xlsx` | sheets `Dates`, `Curve` (quotes -> calibration -> curve), `Swaps` (build and price), `Risk` (measures, risk template, risk report), `Bench` (250 swaps) |
+| `examples/swaps_and_basis_demo.xlsx` | OIS, term SOFR, Fed Funds, averaged, lookback and spread swaps, and basis swaps, off three curves |
+| `examples/futures_and_money_market_demo.xlsx` | SR3 and SR1 futures, deposits and FRAs |
+| `examples/swaptions_demo.xlsx` | a vol grid, payers and receivers, and a strike ladder checked against the forward swap |
+| `examples/mixed_portfolio_demo.xlsx` | every product in one `Portfolio`, with measures and a risk report |
 | `examples/bench_swaps.py` | times cell-by-cell swap construction against plain Python |
 
 ---
@@ -116,14 +120,16 @@ then runs `xloil remove` (xlOil leaves the ini in place). It also takes `--dry-r
 - **Enums by name:** `"ModifiedFollowing"` (or `"MF"`), `"Quarterly"`, `"Thirty360"`, `"EOM"`, `"Backward"`.
 - **Calendars** are registry names in any case, joined with `+`: `US_FED`, `US_NYSE`, `US_SIFMA`,
   `US_CME_TREASURY_FUTURES`, `NO_HOLIDAYS`.
-- **Notional sign:** positive receives fixed (receiver), negative pays fixed (payer).
+- **Sign of the size:** positive receives fixed (swap, FRA), receives `ReceiveIndex` (basis swap), lends
+  (deposit) or buys (future, swaption); negative is the reverse. A swaption's `OptionType` says `Payer` or
+  `Receiver`.
 - **Ranges:** the scalar date functions broadcast their arguments, so a column of dates against a row of terms
   gives a grid.
 
 ### Handles
 
 Curves, instruments and containers are too big for a cell, so a function returns a **handle** string that other
-functions accept: `Swap;;;74086109689f`, `SwapQuote;;;…`, `Calibration;;;…`, `Portfolio;;;…`, `RiskTemplate;;;…`, `List;;;…`, `Dict;;;…`.
+functions accept: `Swap;;;74086109689f`, `Swaption;;;…`, `SwapQuote;;;…`, `Calibration;;;…`, `Portfolio;;;…`, `RiskTemplate;;;…`, `List;;;…`, `Dict;;;…`.
 
 - Handles are content-addressed: the same contract always gives the same handle, so recalculation doesn't leak
   objects. `handle … not found` means the cell that builds it needs recalculating.
@@ -164,30 +170,53 @@ M2:   =QuantToolkit.Pricing.PresentValue(M1, H1)
 - `Market`: an earlier `Calibration` handle to build a second curve on top of.
 - `SpreadOver`: solve the curve as a spread over that key (used with `SpreadQuote`).
 
+Swaptions also need vols. `SwaptionVols` adds them to a calibration and returns a new `Calibration` handle to
+price with: one vol, or a grid with expiries down and swap tenors across.
+
+```excel
+H5:   =QuantToolkit.Solver.SwaptionVols(H1, 0.0085)                    ' 85bp normal vol for every option
+H6:   =QuantToolkit.Solver.SwaptionVols(H1, C6:F9, B6:B9, C5:F5)       ' a grid
+M4:   =QuantToolkit.IRProducts.Swaption(100000000, "USD.SOFR.1D", 0.04, "1Y", "5Y", "Payer", $B$1)
+M5:   =QuantToolkit.Pricing.PresentValue(M4, H6)
+```
+
 The curve functions take an optional `CurveKey`, so the result of a second calibration can still read the
 first curve: `=QuantToolkit.Curves.DiscountFactor(SecondCalibration, Date, "USD.SOFR.1D")`.
 
 ## 6. Measures and risk
 
-`Portfolio` compiles a set of swaps once; `Calculate` then asks it for any list of measures against a market
-and returns a table with a header row and one row per position:
+`Portfolio` compiles a set of instruments once, in any mix of products. `Calculate` then asks it for any list
+of measures against a market and returns a table with a header row and one row per position:
 
 ```excel
-P1:   =QuantToolkit.Pricing.Portfolio(M1:M8)                      ' Swap handles -> one Portfolio handle
+P1:   =QuantToolkit.Pricing.Portfolio(M1:M8)                      ' instrument handles -> one Portfolio handle
 P3:   =QuantToolkit.Pricing.Calculate(P1, H1, {"PV","DV01"})      ' or a range of measure names
 ```
 
 | Measure | Columns |
 |---|---|
-| `PV` | present value |
-| `LegPV` | `ReceiveLegPV`, `PayLegPV` |
-| `DV01` | PV change for +1bp on every pillar of `CurveKey` (the calibrated curve if omitted) |
-| `KeyRate01` | one column per curve pillar |
+| `PV` | present value; for a future, P&L since `EntryPrice` (0 without one) |
+| `LegPV` | `ReceiveLegPV`, `PayLegPV` (blank for futures and swaptions) |
+| `DV01` | PV change for +1bp on `CurveKey`'s rates with every other curve unchanged, or on every curve together if omitted |
+| `Index01`, `Funding01` | the parts of `DV01` from projecting the floating rate and from discounting (blank for swaptions) |
+| `KeyRate01` | one column per pillar of `CurveKey`, or of every curve the portfolio reads if omitted |
 | `Quote01` | one column per `RiskTemplate` quote: PV change for +1bp on that quote |
 | `Unexplained01` | pillar risk the template does not explain, summed |
+| `ParCoupon` | swaps, deposits, FRAs: the fixed rate that makes the PV zero |
+| `ParSpread` | basis swaps: the spread that makes the PV zero |
+| `Price`, `Rate` | futures: the price and rate the curve implies |
+| `Forward`, `Volatility`, `Delta`, `Gamma`, `Vega` | swaptions: forward swap rate, vol used, and PV derivatives to the forward and the vol, per 1.00 |
+
+A measure a product does not have is left blank, so one list of measures works for a mixed portfolio.
 
 `PresentValue` and `DV01` are the one-measure shortcuts and return a plain column; both take a `Portfolio`
-handle or the swap handles directly. **Sign:** DV01 is the PV change for rates +1bp, so a receiver is negative.
+handle or the instrument handles directly.
+
+`DV01` by curve adds up to `DV01` without a `CurveKey`, and does not depend on whether a curve was solved
+outright or with `SpreadOver`. A basis swap nets to almost nothing in the total: pass each curve's key to see
+the risk on its two legs.
+
+**Sign:** DV01 is the PV change for rates +1bp, so a receiver is negative.
 
 A **risk template** is the list of quotes you want risk reported against. It is a view: it changes no PV and
 does not recalibrate, so one curve can be read through several templates.
@@ -205,7 +234,8 @@ reconciliation rows: all quotes +1bp, all pillars +1bp, and the largest pillar r
 template it reports against the quotes the curve was calibrated to. `RiskTemplate` also takes a `Calibration`
 handle in place of quotes, and a `Basis` (`Tent`, `LeastSquares`, `Scheme`) for how risk between template
 nodes is attributed. A template coarser than the book leaves unexplained risk; a template finer than the
-curve's pillars is rejected.
+curve's pillars is rejected. `SpreadQuote` handles calibrate a curve but cannot go in a template yet, so on a
+spread curve pass a template of outright quotes.
 
 ## 7. Benchmark
 
@@ -236,8 +266,8 @@ the worksheet modules above.
 - Add worksheet tests for handle lifetimes, input shapes, errors and output column ordering.
 - Expose schedule and cashflow reports with explicit dates and units. Accrued interest
   on compounded legs needs realised fixings.
-- Consider standalone deposit, FRA and futures instruments alongside the existing solver
-  quote functions, plus a way to inspect handles and register custom holiday calendars.
+- Add a way to supply historical fixings, which a swap that has already started needs to price.
+- Consider a way to inspect handles and register custom holiday calendars.
 
 ## Troubleshooting
 

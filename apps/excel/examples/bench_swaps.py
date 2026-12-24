@@ -11,7 +11,7 @@ COM skips XLSTART add-ins, so xlOil would not be loaded in it.
 
 ``Bench!D`` is recalculated with ``Range.Calculate``, which forces every cell's function to run
 once. Calculation is set to manual for the run and restored afterwards. The in-process baseline
-calls the library's ``Swap.fixed_float_swap`` directly on the same inputs: the floor, so the ratio
+builds the library's ``OISSwap`` directly on the same inputs: the floor, so the ratio
 is what the Excel round trip costs on top.
 """
 from __future__ import annotations
@@ -115,14 +115,14 @@ def _baseline(inputs, as_of, repeats: int) -> list[float]:
         Seconds per pass.
     """
     from quant_toolkit.finance.dates import Date, Term
-    from quant_toolkit.finance.instruments.resolution import Swap
+    from quant_toolkit.finance.products import OISSwap
 
     as_of_date = Date.from_datetime(as_of)
     spot = Term.from_str("2BD")
 
     def build(tenor, rate, notional):
-        """One swap through ``Swap.fixed_float_swap``, as the worksheet function builds it."""
-        return Swap.fixed_float_swap(
+        """One ``OISSwap``, as the worksheet function builds it."""
+        return OISSwap(
             notional=notional, rate_index="USD.SOFR.1D", fixed_rate=rate,
             effective=spot, maturity=Term.from_str(tenor), as_of=as_of_date,
         )

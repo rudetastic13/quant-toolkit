@@ -1,7 +1,11 @@
 """Cell value -> library type helpers shared by the worksheet modules."""
 from __future__ import annotations
 
+import numpy as np
+
 from quant_toolkit.finance.dates import Date, Term
+
+_EPOCH_SERIAL = Date.fromordinal(0).to_excel()
 
 
 def enum_member(cls, value):
@@ -78,3 +82,17 @@ def date_or_term(value) -> Date | Term:
         A ``Term`` for a string, a ``Date`` for a number.
     """
     return Term.from_str(value) if isinstance(value, str) else Date.from_excel(value)
+
+
+def serials(dates) -> list[float]:
+    """Dates as Excel serial numbers.
+
+    Parameters
+    ----------
+    dates : array_like of datetime64
+
+    Returns
+    -------
+    list of float
+    """
+    return [float(d) for d in np.asarray(dates).astype("datetime64[D]").astype(np.int64) + _EPOCH_SERIAL]
