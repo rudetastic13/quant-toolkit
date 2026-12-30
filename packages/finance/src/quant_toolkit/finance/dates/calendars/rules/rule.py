@@ -44,7 +44,7 @@ class HolidayRule:
 
     def generate(self, start_year: int, end_year: int) -> frozenset[Date]:
         if start_year > end_year:
-            raise ValueError(f"start_year must be less or equal to end_year")
+            raise ValueError("start_year must be less or equal to end_year")
         key = (start_year, end_year)
         if key in self._cache:
             return self._cache[key]
