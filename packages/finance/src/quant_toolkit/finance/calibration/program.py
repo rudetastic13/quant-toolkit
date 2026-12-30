@@ -19,18 +19,19 @@ from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve, ZeroCurve
-from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
-from quant_toolkit.finance.pricing.calibration.calibrator import (
+from quant_toolkit.finance.calibration.batch import QuoteBatch
+from quant_toolkit.finance.calibration.calibrator import (
     CalibrationResult,
     CurveCalibrator,
     CurveDefinition,
     calibration_dependencies,
     calibration_pillars,
 )
-from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics
-from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument
-from quant_toolkit.finance.pricing.calibration.joint import JointCalibrationResult, JointCalibrator
-from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver
+from quant_toolkit.finance.calibration.diagnostics import CalibrationDiagnostics
+from quant_toolkit.finance.calibration.instruments import CalibrationInstrument
+from quant_toolkit.finance.calibration.jacobian import QuoteJacobian
+from quant_toolkit.finance.calibration.joint import JointCalibrationResult, JointCalibrator
+from quant_toolkit.finance.calibration.solvers import GlobalSolver, Solver
 
 Group = tuple[str, ...]
 # Solve groups, plus the inputs "market", "jacobian", ("quotes", target) and ("start", group).
@@ -311,9 +312,6 @@ def compile_calibration(
     composite to fit its owned spread. Registered curves without quotes stay fixed.
     The default GlobalSolver handles single curves and coupled groups alike.
     """
-    # Quote risk imports the calibration helpers.
-    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
-
     if market is None:
         if as_of is None:
             raise ValueError("provide as_of or market")

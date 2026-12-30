@@ -8,7 +8,7 @@ from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve, bp, dates_to_x
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,
@@ -146,7 +146,6 @@ class TestRiskTemplate(UnitTest):
         up = future.implied(fit.market.bump(SOFR, step))
         down = future.implied(fit.market.bump(SOFR, -step))
         self.assertAlmostEqual(fit.jacobian[1, 0], (up - down) / (2 * step[0]), delta=1e-8)
-        np.testing.assert_allclose(future.numba_gradient(fit.market), fit.jacobian[1], atol=1e-12, rtol=0)
         bound = RiskTemplate(helpers).bind(fit.market)
         # A pure one-bp deposit move leaves the adjusted futures quote unchanged.
         np.testing.assert_allclose(

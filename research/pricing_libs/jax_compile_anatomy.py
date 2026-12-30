@@ -37,7 +37,7 @@ from quant_toolkit.finance.instruments.resolver import curve_name  # noqa: E402
 from quant_toolkit.finance.products import FixedFloatSwap  # noqa: E402
 from quant_toolkit.finance.markets.context import MarketContext  # noqa: E402
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve  # noqa: E402
-from quant_toolkit.finance.pricing.calibration import (  # noqa: E402
+from quant_toolkit.finance.calibration import (  # noqa: E402
     CurveCalibrator, CurveDefinition, GlobalSolver, deposit_helper, fra_helper, swap_helper,
 )
 from quant_toolkit.finance.pricing.pricers import SwapPricer  # noqa: E402

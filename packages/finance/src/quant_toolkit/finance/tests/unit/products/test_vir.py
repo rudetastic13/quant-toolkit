@@ -12,7 +12,7 @@ from quant_toolkit.finance.instruments.leg import CouponEvent, CouponSchedule, R
 from quant_toolkit.finance.instruments.priceable import compile_instruments
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
-from quant_toolkit.finance.pricing.calibration import swap_helper
+from quant_toolkit.finance.calibration import swap_helper
 from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.finance.products import BasisSwap, FixedFloatSwap, OISSwap
 

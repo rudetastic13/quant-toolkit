@@ -144,7 +144,7 @@ callers can require `native`. Explicit finite differences need no warning.
   backend and method. Never reuse a base gradient on a shocked market solely because geometry matches.
 - Carry the same choice through product gradients, the pricing DAG, bumped evaluations for gamma,
   template binding and calibration. Read the layout from the result. The
-  [template Jacobian](../packages/finance/src/quant_toolkit/finance/pricing/risk/jacobian.py)
+  [quote Jacobian](../packages/finance/src/quant_toolkit/finance/calibration/jacobian.py)
   uses the compiled program for both swap and futures helpers.
 - Keep `RiskEngine(method="bump")` as an independent whole-product check for PV programs. Futures
   expose rate, price and P&L, so test them by bumping `FuturesProgram.price` directly.

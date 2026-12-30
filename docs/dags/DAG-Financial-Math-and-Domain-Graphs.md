@@ -146,7 +146,7 @@ Build this graph from data. A developer should not have to write a decorated fun
 4. Collapse mutually dependent targets into one configured joint solve. If no joint solver is available, report the dependency path. Keep numerical iterations inside the solver.
 5. Register one solve node per group, keyed by its sorted tuple of target names. Publish the solved curves and diagnostics, with Jacobians available when needed.
 
-The [current planner](../../packages/finance/src/quant_toolkit/finance/pricing/calibration/program.py) compiles the helpers and keeps their quotes as defaults. Each calibration uses a fresh run.
+The [current planner](../../packages/finance/src/quant_toolkit/finance/calibration/program.py) compiles the helpers and keeps their quotes as defaults. Each calibration uses a fresh run.
 
 ```python
 program = compile_calibration(helpers, as_of=as_of)
@@ -167,7 +167,7 @@ ftp_up = shocked["USD.XXX-FTP.1D"]
 
 `bind` and `fork` take the same mapping from target to quotes. The graph also holds a starting point for each group. A fork sets it to the parent's fit for the groups it invalidates, which shortens the solve without adding work elsewhere. See [moving quotes](../pricing_architecture.md#moving-quotes-without-recompiling) for units and failure behavior.
 
-For the repository's SOFR → UST-OTR → FTP fixture, shuffling helpers preserves the solution and an FTP-only shock reuses SOFR and UST-OTR. The [tests](../../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_calibration_run.py) compare forks against fresh solves. Keep risk-template binding separate so a supplied discount curve can support quote-risk reporting without a calibration graph.
+For the repository's SOFR → UST-OTR → FTP fixture, shuffling helpers preserves the solution and an FTP-only shock reuses SOFR and UST-OTR. The [tests](../../packages/finance/src/quant_toolkit/finance/tests/unit/calibration/test_calibration_run.py) compare forks against fresh solves. Keep risk-template binding separate so a supplied discount curve can support quote-risk reporting without a calibration graph.
 
 ### 2C. Schedules and instrument compilation — separate geometry from balances
 

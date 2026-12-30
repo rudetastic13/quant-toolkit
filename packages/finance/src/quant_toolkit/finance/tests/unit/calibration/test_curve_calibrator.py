@@ -19,7 +19,7 @@ from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve, ZeroCurve
 from quant_toolkit.finance.pricing.types import Backend
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     LOCAL_INTERPOLATORS,
     Bootstrapper,
     CurveCalibrator,
@@ -84,8 +84,8 @@ class TestCurveCalibrator(UnitTest):
         self.assertEqual(res.origin, self.origin)
 
     def test_global_solve_shares_one_adjoint_per_trial(self):
-        from quant_toolkit.finance.pricing.calibration import batch
-        from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+        from quant_toolkit.finance.calibration import batch
+        from quant_toolkit.finance.calibration.jacobian import QuoteJacobian
 
         with (
             patch.object(batch, "compile_swap_quotes", wraps=batch.compile_swap_quotes) as compile_swaps,
@@ -129,7 +129,7 @@ class TestCurveCalibrator(UnitTest):
         self.assertIn("Residual (bp)", result.report())
 
     def test_mixed_batch_matches_scalar_residuals_across_markets(self):
-        from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
+        from quant_toolkit.finance.calibration.batch import QuoteBatch
 
         market = MarketContext(
             self.as_of, {CURVE: self.true, "USD.STDCSA": self.true, "USD.FEDFUND.1D": self.true + 0.001}

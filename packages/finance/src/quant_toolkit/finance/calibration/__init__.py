@@ -1,16 +1,17 @@
-"""Curve calibration — build market curves from single-quote instruments and a solver.
+"""Curve calibration: build market curves from single-quote instruments and a solver.
 
-Import directly (``from quant_toolkit.finance.pricing.calibration import CurveCalibrator``); this package
-is *not* re-exported from ``quant_toolkit.finance.pricing``.
+Sits beside :mod:`quant_toolkit.finance.pricing` and uses its compiled programs and gradients. Risk is
+built on top: a :class:`~quant_toolkit.finance.pricing.risk.RiskTemplate` borrows the quote instruments
+and their Jacobian, but takes any market and any instruments. Nothing here imports the risk layer.
 """
-from quant_toolkit.finance.pricing.calibration.solvers import (
+from quant_toolkit.finance.calibration.solvers import (
     Bootstrapper,
     GlobalSolver,
     ResidualFn,
     Solver,
     SolverResult,
 )
-from quant_toolkit.finance.pricing.calibration.instruments import (
+from quant_toolkit.finance.calibration.instruments import (
     CalibrationInstrument,
     DepositHelper,
     FraHelper,
@@ -25,17 +26,17 @@ from quant_toolkit.finance.pricing.calibration.instruments import (
     spread_helper,
     swap_helper,
 )
-from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics
-from quant_toolkit.finance.pricing.calibration.calibrator import (
+from quant_toolkit.finance.calibration.diagnostics import CalibrationDiagnostics
+from quant_toolkit.finance.calibration.calibrator import (
     CalibrationResult,
     CalibrationRow,
     CurveCalibrator,
     CurveDefinition,
     LOCAL_INTERPOLATORS,
 )
-from quant_toolkit.finance.pricing.calibration.joint import JointCalibrationResult, JointCalibrator
+from quant_toolkit.finance.calibration.joint import JointCalibrationResult, JointCalibrator
 
-from quant_toolkit.finance.pricing.calibration.program import (
+from quant_toolkit.finance.calibration.program import (
     CalibrationGraphResult,
     CalibrationProgram,
     CalibrationRun,

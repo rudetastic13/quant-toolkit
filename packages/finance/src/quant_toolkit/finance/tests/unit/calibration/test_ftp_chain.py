@@ -10,7 +10,7 @@ from quant_toolkit.finance.dates.enums import DayCountMethod
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve, ZeroCurve, bp, dates_to_x
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,

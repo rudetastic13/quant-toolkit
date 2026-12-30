@@ -16,6 +16,10 @@ class IntegrationTest(TestCase):
 class PerformanceTest(TestCase):
     pass
 
+@pytest.mark.regression
+class RegressionTest(UnitTest):
+    """Results pinned to stored numbers. Also a unit test, so ``-m unit`` runs it."""
+
 # region, Markdown utilities
 _RE_COL_HEADER = r"^(.+) \((.+)\)$"
 

@@ -65,7 +65,7 @@ from quant_toolkit.finance.markets.curves import (  # noqa: E402
     YieldCurve,
     ZeroCurve,
 )
-from quant_toolkit.finance.pricing.calibration import (  # noqa: E402
+from quant_toolkit.finance.calibration import (  # noqa: E402
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,

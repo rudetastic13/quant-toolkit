@@ -10,8 +10,8 @@ import numpy as np
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import ZeroCurve
-from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
-from quant_toolkit.finance.pricing.calibration.calibrator import (
+from quant_toolkit.finance.calibration.batch import QuoteBatch
+from quant_toolkit.finance.calibration.calibrator import (
     CalibrationRow,
     CurveDefinition,
     calibration_dependencies,
@@ -20,9 +20,9 @@ from quant_toolkit.finance.pricing.calibration.calibrator import (
     quote_matrix,
     solve_quotes,
 )
-from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
-from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument
-from quant_toolkit.finance.pricing.calibration.solvers import Solver, SolverResult
+from quant_toolkit.finance.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
+from quant_toolkit.finance.calibration.instruments import CalibrationInstrument
+from quant_toolkit.finance.calibration.solvers import Solver, SolverResult
 
 
 @dataclass

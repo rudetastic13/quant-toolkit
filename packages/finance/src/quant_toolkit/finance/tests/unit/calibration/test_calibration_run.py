@@ -8,7 +8,7 @@ import pytest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import ZeroCurve, bp
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     Bootstrapper,
     CurveDefinition,
     GlobalSolver,
@@ -21,7 +21,7 @@ from quant_toolkit.finance.pricing.calibration import (
     spread_helper,
     swap_helper,
 )
-from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
+from quant_toolkit.finance.calibration.batch import QuoteBatch
 
 pytestmark = [pytest.mark.unit, pytest.mark.calibration]
 AS_OF = Date(2026, 6, 1)
@@ -310,7 +310,7 @@ def test_runs_reuse_the_compiled_strips(monkeypatch):
         raise AssertionError("strip compiled again")
 
     monkeypatch.setattr(QuoteBatch, "__init__", recompiled)
-    monkeypatch.setattr("quant_toolkit.finance.pricing.risk.jacobian.QuoteJacobian.__init__", recompiled)
+    monkeypatch.setattr("quant_toolkit.finance.calibration.jacobian.QuoteJacobian.__init__", recompiled)
     base = program.bind(jacobian=True)
     assert base.market.frozen
     fit = base.fork({SOFR: base.quotes[SOFR] + bp}).result

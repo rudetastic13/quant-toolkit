@@ -21,7 +21,7 @@ from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
 from quant_toolkit.finance.markets.vols import FlatVolSurface, GridVolSurface, ModelVolCube, VolNamespace, VolUnits
-from quant_toolkit.finance.pricing import calibration as cal
+from quant_toolkit.finance import calibration as cal
 
 from quant_toolkit.xl.core import handles
 from quant_toolkit.xl.core.convert import date_or_term, enum_member, given, serials

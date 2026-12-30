@@ -303,7 +303,7 @@ class TestDv01(UnitTest):
                 np.testing.assert_allclose(result.get("dv01"), expected, rtol=1e-5)
 
     def test_template_re_expresses_risk_and_leaves_the_rest_alone(self):
-        from quant_toolkit.finance.pricing.calibration import Quote, swap_helper
+        from quant_toolkit.finance.calibration import Quote, swap_helper
         from quant_toolkit.finance.pricing.risk import RiskEngine
         from quant_toolkit.finance.pricing.risk.template import QuoteRisk, RiskTemplate
 
@@ -417,7 +417,7 @@ class TestParallelGamma(UnitTest):
             self.swap(self.market, ["gamma_1bp"], gamma_step=0.0)
 
     def _template(self):
-        from quant_toolkit.finance.pricing.calibration import Quote, swap_helper
+        from quant_toolkit.finance.calibration import Quote, swap_helper
         from quant_toolkit.finance.pricing.risk.template import RiskTemplate
 
         helpers = [swap_helper(rate=0.0, tenor=t, as_of=self.as_of) for t in ("1Y", "3Y", "7Y", "12Y")]

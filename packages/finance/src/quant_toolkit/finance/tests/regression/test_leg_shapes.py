@@ -15,14 +15,12 @@ Refresh the stored table after a deliberate change with::
 """
 from __future__ import annotations
 
-import os
-
 import numpy as np
 import pandas as pd
 import pytest
 
 from quant_toolkit.common.testing import UnitTest
-from quant_toolkit.common.testing.expects_loader import ModuleLoader
+from quant_toolkit.common.testing.regression import TableRegressionRunner
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import BDC, Date, DayCountMethod, Frequency, Roll
 from quant_toolkit.finance.dates.enums import FixingType
@@ -43,9 +41,6 @@ from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
 from quant_toolkit.finance.pricing.pricers import LegPricer
 from quant_toolkit.finance.pricing.types import RateKind
-
-EXPECTS_MODULE = "quant_toolkit.finance.tests.regression.expects.leg_shapes"
-UPDATE = os.environ.get("REGRESSION_UPDATE_EXPECTS") == "1"
 
 AS_OF = Date(2026, 6, 1)
 EFFECTIVE = Date(2026, 6, 3)
@@ -253,20 +248,21 @@ class TestLegShapes(UnitTest):
         np.testing.assert_allclose(joined.leg_pv, pieces, rtol=1e-12)
         self.assertAlmostEqual(joined.pv, sum(pieces), places=6)
 
-    # -- numbers ------------------------------------------------------------------------
 
-    def test_per_period_rates_and_pvs_match_expects(self):
-        tables = {name: _table(self.programs[name], self.results[name]) for name in SHAPES}
-        loader = ModuleLoader(EXPECTS_MODULE)
-        if UPDATE:
-            loader.update("leg_shapes", tables)
-            self.skipTest("expects refreshed")
-        expects = loader.load()
-        for name, got in tables.items():
-            with self.subTest(shape=name):
-                self.assertIn(name, expects, "no stored expects; run with REGRESSION_UPDATE_EXPECTS=1")
-                want = expects[name]
-                self.assertEqual(list(got["pay_date"]), list(want["pay_date"]))
-                self.assertEqual(list(got["rate_kind"]), list(want["rate_kind"]))
-                np.testing.assert_allclose(got["rate"], want["rate"].to_numpy(), rtol=1e-10, atol=1e-12)
-                np.testing.assert_allclose(got["flow_pv"], want["flow_pv"].to_numpy(), rtol=1e-10, atol=1e-6)
+class TestLegShapeNumbers(TableRegressionRunner):
+    """Per-period rates and flow PVs of every shape."""
+
+    expects_module = "quant_toolkit.finance.tests.regression.expects.leg_shapes"
+    atol = {"rate": 1e-12, "flow_pv": 1e-6}  # noqa: RUF012
+
+    def load_inputs(self):
+        self.inputs = {"market": market(), "shapes": SHAPES}
+
+    def execute(self):
+        for name, legs in self.inputs["shapes"].items():
+            program = LegPricer().compile([Legs(legs)])
+            self.outputs[name] = program.price(self.inputs["market"])
+            self.results[name] = _table(program, self.outputs[name])
+
+    def test_per_period_rates_and_pvs(self):
+        self.run_test()
