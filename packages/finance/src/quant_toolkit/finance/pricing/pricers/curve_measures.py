@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs
 
 if TYPE_CHECKING:
-    from quant_toolkit.finance.pricing.engines.layout import ParamLayout
-    from quant_toolkit.finance.pricing.pricers.protocol import MeasureContext, PillarGradient
-    from quant_toolkit.finance.pricing.risk.template import BoundRiskTemplate
+    from quant_toolkit.finance.markets.context import MarketContext
+    from quant_toolkit.finance.pricing.engines import GradientResult
+    from quant_toolkit.finance.pricing.pricers.base import PricingProgram
+    from quant_toolkit.finance.pricing.pricers.protocol import PillarGradient
+    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
+    from quant_toolkit.finance.pricing.risk.template import BoundRiskTemplate, QuoteRisk
 
 
 def position_curves(inputs: KernelInputs) -> list[str | None]:
@@ -60,84 +63,101 @@ def curve_rows(inputs: KernelInputs) -> dict[str, np.ndarray]:
     return {name: np.asarray(rows, dtype=np.intp) for name, rows in groups.items()}
 
 
-def _curve_groups(
-    inputs: KernelInputs, context: MeasureContext, layout: ParamLayout, bound: BoundRiskTemplate | None
-) -> Iterator[tuple[np.ndarray, str, list[int] | None]]:
-    """Yield position rows, owning parameter block and optional template quote columns.
+class CurveGroup(NamedTuple):
+    """Position rows, owning parameter block and optional template quote columns."""
 
-    An unavailable default leaves the corresponding results at NaN. An explicit curve
-    must resolve to a block and, when a template is supplied, at least one quote.
+    rows: np.ndarray
+    block: str
+    columns: list[int] | None
+
+
+def bound_template(market: MarketContext, settings: dict, adjoint: GradientResult) -> BoundRiskTemplate | None:
+    """Bind the requested template once for this market and gradient backend."""
+    template = settings.get("template")
+    if template is None:
+        return None
+    if not hasattr(template, "quote_risk"):
+        return template.bind(market, backend=adjoint.backend)
+    if template.matches(market):
+        return template
+    return template.template.bind(market, backend=adjoint.backend)
+
+
+def curve_groups(
+    leg_program: PricingProgram, settings: dict, adjoint: GradientResult, bound_template: BoundRiskTemplate | None
+) -> tuple[CurveGroup, ...]:
+    """Resolve default or explicitly selected curve blocks for DV01 and gamma.
+
+    Positions with an unavailable default remain NaN. An explicit selection
+    must resolve to a block and, when using a template, at least one quote.
     """
-    if not inputs.n_instruments:
-        return
-    chosen = context.settings.get("curve")
-    if "curve_rows" not in context.cache:
-        context.cache["curve_rows"] = (
-            curve_rows(inputs) if chosen is None else {chosen: np.arange(inputs.n_instruments)}
-        )
-    for name, rows in context.cache["curve_rows"].items():
+    if not leg_program.n_positions:
+        return ()
+    chosen = settings.get("curve")
+    groups = leg_program.curve_rows if chosen is None else {chosen: np.arange(leg_program.n_positions)}
+    resolved = []
+    for name, rows in groups.items():
         try:
-            block = layout.block_of(name)
+            block = adjoint.layout.block_of(name)
         except KeyError:
             if chosen is not None:
                 raise
             continue
         columns = None
-        if bound is not None:
-            columns = [i for i, helper in enumerate(bound.template.instruments) if helper.curve in (name, block)]
+        if bound_template is not None:
+            helpers = bound_template.template.instruments
+            columns = [i for i, helper in enumerate(helpers) if helper.curve in (name, block)]
             if not columns:
                 if chosen is not None:
                     raise KeyError(f"the template has no quote on '{name}'")
                 continue
-        yield rows, block, columns
+        resolved.append(CurveGroup(rows, block, columns))
+    return tuple(resolved)
 
 
-def dv01_from(
-    gradient: PillarGradient, inputs: KernelInputs, market: Any, context: MeasureContext, bp: float = 1e-4
-) -> np.ndarray:
-    """Parallel DV01 per position: value change for +``bp`` on one curve.
+def ladder(
+    adjoint: GradientResult, values: np.ndarray, value: np.ndarray, bound: BoundRiskTemplate | None
+) -> PillarRisk | QuoteRisk:
+    """Label a gradient with the pricing value, optionally mapping it to quote space."""
+    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
 
-    Without a template that is +``bp`` on every zero pillar of the curve.  With
-    ``settings["template"]`` it is +``bp`` on every template quote on the curve.
+    pillar = PillarRisk.from_layout(adjoint.layout, values, value)
+    return pillar if bound is None else bound.quote_risk(pillar)
 
-    Parameters
-    ----------
-    gradient : PillarGradient
-        The program's first-order curve risk.
-    inputs : KernelInputs
-        The compiled legs, for each position's default curve (:func:`position_curves`).
-    market : MarketContext
-        What a template is bound to.
-    context : MeasureContext
-        ``settings["curve"]`` names the curve for every position; without it each position
-        reports against its own default.
-    bp : float
 
-    Returns
-    -------
-    ndarray of float64, shape (n_positions,)
-        The matching block of the zero ladder (or the matching quotes of the quote ladder),
-        summed and scaled.  ``nan`` for a position with no unambiguous default curve, and, under
-        a template, for one whose curve has no template quote.
+def reported_gradient(
+    pillar_gradient: PillarGradient, bound_template: BoundRiskTemplate | None
+) -> PillarGradient | QuoteRisk:
+    """Share the quote transformation across measures, leaving raw pillar arrays unlabelled."""
+    if bound_template is None:
+        return pillar_gradient
+    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
 
-    Raises
-    ------
-    KeyError
-        If ``settings["curve"]`` is not a curve the program reads, or has no template quote.
-    """
-    n = gradient.values.shape[0]
-    bound = context.bound_template(market)
-    quote_risk = None
-    if bound is not None:
-        from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
+    return bound_template.quote_risk(
+        PillarRisk.from_layout(pillar_gradient.layout, pillar_gradient.values, pillar_gradient.value)
+    )
 
-        quote_risk = bound.quote_risk(PillarRisk.from_layout(gradient.layout, gradient.values, gradient.value)).values
-    out = np.full(n, np.nan)
-    for rows, block, columns in _curve_groups(inputs, context, gradient.layout, bound):
-        if quote_risk is None:
-            out[rows] = gradient.values[rows, gradient.layout.block_slice(block)].sum(axis=1) * bp
+
+def zero_ladder(
+    reported_gradient: PillarGradient | QuoteRisk, value: np.ndarray, bound_template: BoundRiskTemplate | None
+) -> PillarRisk | QuoteRisk:
+    """Label total curve sensitivity with the requested pricing engine's value."""
+    if bound_template is not None:
+        return reported_gradient
+    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
+
+    return PillarRisk.from_layout(reported_gradient.layout, reported_gradient.values, value)
+
+
+def dv01(reported_gradient: PillarGradient | QuoteRisk, curve_groups: tuple[CurveGroup, ...]) -> np.ndarray:
+    """Change in value for +1 bp on the selected curve's zero pillars or template quotes."""
+    values = reported_gradient.values
+    out = np.full(values.shape[0], np.nan)
+    for rows, block, columns in curve_groups:
+        if columns is None:
+            out[rows] = values[rows, reported_gradient.layout.block_slice(block)].sum(axis=1) * 1e-4
         else:
-            out[rows] = quote_risk[np.ix_(rows, columns)].sum(axis=1) * bp
+            out[rows] = values[np.ix_(rows, columns)].sum(axis=1) * 1e-4
     return out
 
 
@@ -152,71 +172,39 @@ def _quote_move(bound: Any, market: Any, columns: list[int], size: float) -> Any
     return out
 
 
-def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureContext, bp: float = 1e-4) -> dict:
-    """How each position's 01 ladder changes for a +``bp`` parallel move of its curve.
+class ParallelGamma(NamedTuple):
+    """Per-position gamma and the corresponding change in each pillar's DV01."""
 
-    A central difference of the exact gradient (``program.pillar_gradient``) between two bumped
-    markets: two adjoint passes per distinct curve, and no second difference of price.  Computed
-    once per ``price`` call and shared by ``gamma_1bp`` and ``gamma_ladder``.
+    scalar: np.ndarray
+    ladder: PillarRisk | QuoteRisk
 
-    Without a template the move is +``bp`` on every zero pillar of the curve and the ladder is
-    the zero ladder (``H @ 1_c``, Strata's semi-parallel gamma).
 
-    With ``settings["template"]`` the move is +``bp`` on every template quote on the curve and
-    the ladder is the quote ladder.  By default the template stays as bound at ``market`` (its
-    quote-to-pillar map is frozen), which is the second-order term consistent with a linear
-    quote attribution: ``A' H A``.  ``settings["rebind_template"]=True`` rebinds it at each
-    bumped market, adding the curvature of the quote-to-pillar map (proportional to the
-    position's delta) at the cost of two binds per curve: that is the change the quote DV01
-    would actually show after the move.
+def parallel_gamma(
+    market: MarketContext,
+    base: PillarGradient,
+    groups: tuple[CurveGroup, ...],
+    bound: BoundRiskTemplate | None,
+    at_base: PillarGradient | QuoteRisk,
+    settings: dict,
+    shocked_gradient: Callable[[MarketContext], PillarGradient],
+) -> ParallelGamma:
+    """Central difference of curve gradients for one parallel basis point.
 
-    Parameters
-    ----------
-    program : Program
-    inputs : KernelInputs
-        The compiled legs, for each position's default curve (:func:`position_curves`).
-    market : MarketContext
-    context : MeasureContext
-        ``settings["curve"]`` names the curve for every position; ``settings["gamma_step"]`` is
-        the bump (default ``1e-5``, a tenth of a basis point).
-    bp : float
-
-    Returns
-    -------
-    dict
-        ``"scalar"`` : ndarray (n_positions,), the ladder summed over the position's own curve
-        (its pillars, or its template quotes); ``nan`` where the position has no unambiguous
-        curve, or no template quote on it.
-        ``"ladder"`` : ``PillarRisk`` or, with a template, ``QuoteRisk``.  Its arrays are already
-        per ``bp`` per ``bp``: read ``values``, not ``dv01``.
-
-    Raises
-    ------
-    KeyError
-        If ``settings["curve"]`` is not a curve the program reads, or has no template quote.
-    ValueError
-        If ``gamma_step`` is not positive.
+    Evaluate two market forks per curve. With a template the move is in quote
+    space. Rebinding the template at each bump includes the curvature of the
+    quote-to-pillar map. The default freezes that map at the base market.
     """
-    if "parallel_gamma" in context.cache:
-        return context.cache["parallel_gamma"]
     from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
 
-    step = float(context.settings.get("gamma_step", 1e-5))
+    step = float(settings.get("gamma_step", 1e-5))
     if step <= 0.0:
         raise ValueError("gamma_step must be positive")
-    base = context.gradient(program, market)
     if base.method == "finite_difference":
         raise NotImplementedError("parallel gamma requires native gradients to avoid nested finite differences")
-    bound = context.bound_template(market)
 
-    def shocked_gradient(shocked: Any) -> PillarGradient:
-        if base.backend is None:
-            return program.pillar_gradient(shocked)
-        return program.pillar_gradient(shocked, backend=base.backend)
-
-    rebind = bool(context.settings.get("rebind_template", False))
+    rebind = bool(settings.get("rebind_template", False))
     n = base.values.shape[0]
-    scale = bp * bp / (2.0 * step)
+    scale = 1e-8 / (2.0 * step)
 
     def pillar(gradient: PillarGradient) -> Any:
         return PillarRisk.from_layout(gradient.layout, gradient.values, gradient.value)
@@ -225,7 +213,6 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
     if bound is None:
         ladder = np.full(base.values.shape, np.nan)
     else:
-        at_base = bound.quote_risk(pillar(base))
         fields = {
             "values": at_base.values,
             "unexplained": at_base.unexplained,
@@ -236,7 +223,7 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
         fields = {key: np.full(np.shape(value), np.nan) for key, value in fields.items()}
         uncovered = {key: np.full(value.shape, np.nan) for key, value in at_base.uncovered.items()}
 
-    for rows, block, columns in _curve_groups(inputs, context, base.layout, bound):
+    for rows, block, columns in groups:
         if columns is None:
             up = shocked_gradient(market.bump(block, step)).values
             down = shocked_gradient(market.bump(block, -step)).values
@@ -255,39 +242,15 @@ def parallel_gamma(program: Any, inputs: Any, market: Any, context: MeasureConte
         scalar[rows] = fields["values"][np.ix_(rows, columns)].sum(axis=1)
 
     if bound is None:
-        result = {"scalar": scalar, "ladder": PillarRisk.from_layout(base.layout, ladder, base.value)}
-    else:
-        result = {"scalar": scalar, "ladder": replace(at_base, uncovered=uncovered, **fields)}
-    context.cache["parallel_gamma"] = result
-    return result
+        return ParallelGamma(scalar, PillarRisk.from_layout(base.layout, ladder, base.value))
+    return ParallelGamma(scalar, replace(at_base, uncovered=uncovered, **fields))
 
 
-def gamma_1bp_from(program: Any, inputs: Any, market: Any, context: MeasureContext) -> np.ndarray:
-    """Change in ``dv01`` for a +1bp parallel move of the same curve, per position.
-
-    After a parallel move of ``m`` bp, ``dv01`` is about ``dv01 + gamma_1bp * m`` and the value
-    change is about ``dv01 * m + 0.5 * gamma_1bp * m**2``.  With a template both the ``dv01`` and
-    the move are in the template's quotes.  See :func:`parallel_gamma`.
-    """
-    return parallel_gamma(program, inputs, market, context)["scalar"]
+def gamma_1bp(parallel_gamma: ParallelGamma) -> np.ndarray:
+    """Change in DV01 per position for a parallel +1 bp move of the selected curve."""
+    return parallel_gamma.scalar
 
 
-def gamma_ladder_from(program: Any, inputs: Any, market: Any, context: MeasureContext) -> Any:
-    """Change in each pillar's (or template quote's) 01 for a +1bp parallel move of the position's curve.
-
-    A ``PillarRisk``, or a ``QuoteRisk`` with a template.  Its arrays are already per bp per bp,
-    so read ``values`` (not ``dv01``); the position's own curve sums to ``gamma_1bp``.  See
-    :func:`parallel_gamma`.
-    """
-    return parallel_gamma(program, inputs, market, context)["ladder"]
-
-
-def pillar_measure(program: Any, market: Any, context: MeasureContext) -> Any:
-    """``zero_ladder`` for any program: its ``pillar_gradient`` as a labelled :class:`PillarRisk`."""
-    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
-
-    gradient = context.gradient(program, market)
-    # A leg program can price on a different backend from the one that supplied the gradient.
-    kernel = context.cache.get("kernel")
-    value = kernel.instrument_pv if kernel is not None else gradient.value
-    return context.ladder(market, PillarRisk.from_layout(gradient.layout, gradient.values, value))
+def gamma_ladder(parallel_gamma: ParallelGamma) -> PillarRisk | QuoteRisk:
+    """Change in each pillar or quote DV01 for the same +1 bp move."""
+    return parallel_gamma.ladder

@@ -38,33 +38,13 @@ import numpy as np
 
 from quant_toolkit.finance.conventions import ConventionRegistry, CurveKey, default_registry
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.markets.curves import CompositeCurve, DiscountCurve, YieldCurve
+from quant_toolkit.finance.markets import diagnostics, scenarios
+from quant_toolkit.finance.markets.ownership import CurveOwnership, contains_curve, resolve_ownership
+from quant_toolkit.finance.markets.curves import DiscountCurve, YieldCurve
 from quant_toolkit.finance.markets.fixings import HistoricalFixings
 from quant_toolkit.finance.markets.yield_curve_group import YieldCurveGroup
 
 FloatArray = np.ndarray
-
-
-def _components(curve: DiscountCurve) -> tuple[DiscountCurve, ...]:
-    """A composite's components; an atom has none."""
-    return tuple(getattr(curve, "components", ()))
-
-
-def _atoms(curve: DiscountCurve, depth: int = 0) -> Iterator[tuple[DiscountCurve, int]]:
-    """Every atom under ``curve`` with its depth (composite levels below ``curve``), in parameter order."""
-    parts = _components(curve)
-    if not parts:
-        yield curve, depth
-        return
-    for part in parts:
-        yield from _atoms(part, depth + 1)
-
-
-def _contains(curve: DiscountCurve, target: DiscountCurve) -> bool:
-    """Whether ``target`` appears anywhere under ``curve`` (by identity), ``curve`` itself included."""
-    if curve is target:
-        return True
-    return any(_contains(part, target) for part in _components(curve))
 
 
 class MarketContext(Mapping[str, YieldCurve]):
@@ -97,7 +77,7 @@ class MarketContext(Mapping[str, YieldCurve]):
     >>> up = market.bump("USD.SOFR.1D", 1e-4)      # Fed Funds follows, the spread does not  # doctest: +SKIP
     """
 
-    __slots__ = ("_as_of", "_origin", "_groups", "_conventions", "_vols", "_frozen")
+    __slots__ = ("_as_of", "_origin", "_groups", "_conventions", "_vols", "_frozen", "_flat", "_ownership")
 
     def __init__(
         self,
@@ -113,6 +93,8 @@ class MarketContext(Mapping[str, YieldCurve]):
         self._conventions = conventions
         self._vols = vols
         self._frozen = False
+        self._flat: dict[str, YieldCurve] | None = None
+        self._ownership: CurveOwnership | None = None
         if curves:
             for key, curve in curves.items():
                 self[key] = curve
@@ -141,7 +123,11 @@ class MarketContext(Mapping[str, YieldCurve]):
     def fixings(self) -> Mapping[str, HistoricalFixings]:
         """Historical prints by curve key, read off the registered views (read-only)."""
         return MappingProxyType(
-            {name: view.historical_fixings for name, view in self._views().items() if view.historical_fixings is not None}
+            {
+                name: view.historical_fixings
+                for name, view in self._views().items()
+                if view.historical_fixings is not None
+            }
         )
 
     @property
@@ -172,21 +158,35 @@ class MarketContext(Mapping[str, YieldCurve]):
 
     def _views(self) -> dict[str, YieldCurve]:
         """Every registered view by name: group order, then registration order within a group."""
-        out: dict[str, YieldCurve] = {}
-        for group in self._groups.values():
-            out.update(group)
-        return out
+        if self._flat is not None:
+            return self._flat
+        views = {name: view for group in self._groups.values() for name, view in group.items()}
+        if self._frozen:
+            self._flat = views
+        return views
 
     def _view(self, key: CurveKey | str) -> YieldCurve:
+        if self._frozen and isinstance(key, str):
+            view = self._views().get(key)
+            if view is not None:
+                return view
         parsed = CurveKey.parse(key)
         group = self._groups.get(parsed.currency)
-        if group is None or str(parsed) not in group:
-            raise KeyError(f"no curve registered under '{key}'")
-        return group[str(parsed)]
+        if group is not None:
+            try:
+                return group[str(parsed)]
+            except KeyError:
+                pass
+        raise KeyError(f"no curve registered under '{key}'")
 
-    @property
-    def _curves(self) -> dict[str, DiscountCurve]:
-        return {name: view.zero_curve for name, view in self._views().items()}
+    def _owners(self) -> CurveOwnership:
+        """Resolve once per frozen market. During assembly groups can still change."""
+        if self._ownership is not None:
+            return self._ownership
+        ownership = resolve_ownership(self._views())
+        if self._frozen:
+            self._ownership = ownership
+        return ownership
 
     # -- Mapping ----------------------------------------------------------------------------
 
@@ -250,21 +250,30 @@ class MarketContext(Mapping[str, YieldCurve]):
                 f"'{yield_curve.name}': YieldCurve origin {yield_curve.origin} is not the market's as_of {self._origin}"
             )
         name = self._conventions.validate(yield_curve.key)
-        previous = self._curves.get(str(name))
-        if previous is not None and previous is not yield_curve.zero_curve and _contains(yield_curve.zero_curve, previous):
+        group = self._groups.get(name.currency)
+        previous = group.get(str(name)) if group is not None else None
+        if (
+            previous is not None
+            and previous.zero_curve is not yield_curve.zero_curve
+            and contains_curve(yield_curve.zero_curve, previous.zero_curve)
+        ):
             raise ValueError(
                 f"'{name}' would be redefined in terms of the curve it replaces; assign a curve built from "
                 "the atoms, or use with_curve() / bump() to move it"
             )
-        group = self._groups.get(name.currency)
-        if group is None:
-            group = self._groups[name.currency] = YieldCurveGroup(name.currency)
+        new_currency = group is None
+        if new_currency:
+            group = YieldCurveGroup(name.currency)
         before = dict(group._views)
         group.add(yield_curve, funding_names=funding_names)
+        self._groups[name.currency] = group
         try:
-            self.leaf_owner()
+            self._owners()
         except ValueError:
-            group._views = before
+            if new_currency:
+                del self._groups[name.currency]
+            else:
+                group._views = before
             raise
 
     def __setitem__(self, key: str, curve: DiscountCurve | YieldCurve) -> None:
@@ -297,45 +306,18 @@ class MarketContext(Mapping[str, YieldCurve]):
             When distinct curves of the same kind reach an unregistered atom at the same depth.
             Aliases of one composite share its owner, just like aliases of a standalone atom.
         """
-        reach: dict[int, list[tuple[int, int, int, str]]] = {}
-        atoms: dict[int, DiscountCurve] = {}
-        curves = self._curves
-        for index, (name, curve) in enumerate(curves.items()):
-            kind = 0 if CurveKey.parse(name).is_projection else 1
-            for atom, depth in _atoms(curve):
-                atoms.setdefault(id(atom), atom)
-                reach.setdefault(id(atom), []).append((depth, kind, index, name))
-        owner: dict[int, str] = {}
-        for atom_id, paths in reach.items():
-            paths.sort()
-            depth, kind, _, name = paths[0]
-            rivals = {k for d, t, _, k in paths if d == depth and t == kind and curves[k] is not curves[name]}
-            if depth > 0 and rivals:
-                raise ValueError(
-                    f"{atoms[atom_id]!r} is reached at the same depth by {name!r} and "
-                    f"{sorted(rivals)!r}; register it under its own key"
-                )
-            owner[atom_id] = name
-        return owner
+        return self._owners().leaves.copy()
 
     def owned(self, key: str) -> tuple[DiscountCurve, ...]:
         """The atoms ``key`` owns, in the parameter order of ``market[key].zero_curve``.
 
         ``bump(key, vector)`` lays ``vector`` out over their parameters in this order.
         """
-        name = self._key(key)
-        owner = self.leaf_owner()
-        out: list[DiscountCurve] = []
-        seen: set[int] = set()
-        for atom, _depth in _atoms(self._view(name).zero_curve):
-            if owner[id(atom)] == name and id(atom) not in seen:
-                seen.add(id(atom))
-                out.append(atom)
-        return tuple(out)
+        return self._owners().blocks[self._view(key).name]
 
     # -- scenarios ----------------------------------------------------------------------
 
-    def _copy(self, views: Mapping[str, YieldCurve]) -> MarketContext:
+    def _copy(self, views: dict[str, YieldCurve]) -> MarketContext:
         """A frozen market holding ``views``, grouped by currency; group settings carry over."""
         out = MarketContext.__new__(MarketContext)
         out._as_of = self._as_of
@@ -343,6 +325,9 @@ class MarketContext(Mapping[str, YieldCurve]):
         out._conventions = self._conventions
         out._vols = self._vols
         out._frozen = True
+        # Replacements keep group order. An insertion may belong to an earlier currency.
+        out._flat = views if len(views) == len(self) else None
+        out._ownership = None
         by_currency: dict[str, dict[str, YieldCurve]] = {ccy: {} for ccy in self._groups}
         for name, view in views.items():
             by_currency.setdefault(view.key.currency, {})[name] = view
@@ -358,24 +343,7 @@ class MarketContext(Mapping[str, YieldCurve]):
         This identifies the whole curve. A composite can also contain atoms owned
         by other keys, which are resolved separately by leaf_owner.
         """
-        obj = self._view(key).zero_curve
-        names = [name for name, curve in self._curves.items() if curve is obj]
-        for candidate in names:
-            if CurveKey.parse(candidate).is_projection:
-                return candidate
-        return names[0]
-
-    def _replaced(self, old: DiscountCurve, new: DiscountCurve) -> MarketContext:
-        """A frozen copy with ``new`` substituted for ``old`` wherever it appears, by identity."""
-        views = self._views()
-        memo: dict[int, DiscountCurve] = {}
-        for name, view in views.items():
-            key = id(view.zero_curve)
-            if key not in memo:
-                memo[key] = view.zero_curve.replace(old, new)
-            if memo[key] is not view.zero_curve:
-                views[name] = view.with_zero_curve(memo[key])
-        return self._copy(views)
+        return self._owners().roots[id(self._view(key).zero_curve)]
 
     def with_curve(self, key: str | YieldCurve, curve: DiscountCurve | YieldCurve | None = None) -> MarketContext:
         """A frozen copy in which ``key`` holds ``curve``.
@@ -404,29 +372,13 @@ class MarketContext(Mapping[str, YieldCurve]):
             raise ValueError(f"'{name}': YieldCurve origin {view.origin} is not the market's as_of {self._origin}")
         self._conventions.validate(name)
         views = self._views()
-        previous = views.get(name)
-        if previous is not None and view.historical_fixings is None and previous.historical_fixings is not None:
-            view = view.with_historical_fixings(previous.historical_fixings)
-        if previous is None or previous.zero_curve is view.zero_curve:
-            views[name] = view
-            return self._copy(views)
-        if _contains(view.zero_curve, previous.zero_curve):
-            raise ValueError(
-                f"'{name}' would be redefined in terms of the curve it holds; that is an assembly step "
-                "(market[key] = ...), not a scenario"
-            )
-        if self.curve_owner(name) == name:
-            out = self._replaced(previous.zero_curve, view.zero_curve)
-            moved = out._views()
-            moved[name] = view
-            return out._copy(moved)
-        views[name] = view
-        return self._copy(views)
+        move = name in views and self.curve_owner(name) == name
+        return self._copy(scenarios.with_curve(views, view, move_aliases=move))
 
     def with_fixings(self, key: str, fixings: HistoricalFixings | None) -> MarketContext:
         """A frozen copy with ``key``'s historical prints replaced (``None`` removes them)."""
         name = self._key(key)
-        views = self._views()
+        views = self._views().copy()
         if name not in views:
             raise KeyError(f"no curve registered under '{key}'")
         views[name] = views[name].with_historical_fixings(fixings)
@@ -439,34 +391,7 @@ class MarketContext(Mapping[str, YieldCurve]):
         Resolve ownership before a series of scenarios. Each scenario rebuilds
         shared curves once, including composites used as the base of another curve.
         """
-        pending: dict[int, tuple[DiscountCurve, FloatArray]] = {}
-        for atom, params in updates:
-            if _components(atom) or id(atom) in pending:
-                raise ValueError("expected distinct curve atoms")
-            pending[id(atom)] = (atom, params)
-        memo: dict[int, DiscountCurve] = {}
-
-        def bind(curve: DiscountCurve) -> DiscountCurve:
-            key = id(curve)
-            if key in memo:
-                return memo[key]
-            new = curve
-            if key in pending:
-                _, params = pending.pop(key)
-                new = curve.with_params(params)
-            elif isinstance(curve, CompositeCurve):
-                new = curve.map_components(bind)
-            memo[key] = new
-            return new
-
-        views = self._views()
-        for name, view in views.items():
-            curve = bind(view.zero_curve)
-            if curve is not view.zero_curve:
-                views[name] = view.with_zero_curve(curve)
-        if pending:
-            raise ValueError("parameter update refers to an atom outside this market")
-        return self._copy(views)
+        return self._copy(scenarios.with_atom_params(self._views(), updates))
 
     def with_params(self, key: str, params: FloatArray) -> MarketContext:
         """A frozen copy with the parameters ``key`` owns replaced by ``params``.
@@ -488,20 +413,8 @@ class MarketContext(Mapping[str, YieldCurve]):
             If ``key`` owns no parameters, or ``params`` has the wrong length.
         """
         name = self._key(key)
-        atoms = self.owned(name)
-        if not atoms:
-            raise ValueError(f"'{name}' owns no parameters: every atom it reaches belongs to another key")
-        sizes = [atom.n_params for atom in atoms]
-        total = int(sum(sizes))
-        values = np.asarray(params, dtype=np.float64)
-        if values.shape != (total,):
-            raise ValueError(f"'{name}' owns {total} parameters; got shape {values.shape}")
-        out = self
-        start = 0
-        for atom, size in zip(atoms, sizes):
-            out = out._replaced(atom, atom.with_params(values[start : start + size]))
-            start += size
-        return out
+        updates = scenarios.parameter_updates(name, self.owned(name), params, bump=False)
+        return self.with_atom_params(updates)
 
     def bump(self, key: str, amount: float | FloatArray) -> MarketContext:
         """A frozen copy with the parameters ``key`` owns shifted by ``amount``.
@@ -525,16 +438,8 @@ class MarketContext(Mapping[str, YieldCurve]):
             If ``key`` owns no parameters, or a vector has the wrong length.
         """
         name = self._key(key)
-        atoms = self.owned(name)
-        if not atoms:
-            raise ValueError(f"'{name}' owns no parameters: every atom it reaches belongs to another key")
-        current = np.concatenate([atom.params for atom in atoms])
-        shift = np.asarray(amount, dtype=np.float64)
-        if shift.ndim == 0:
-            shift = np.full(current.size, float(shift))
-        elif shift.shape != current.shape:
-            raise ValueError(f"'{name}' owns {current.size} parameters; got a bump of shape {shift.shape}")
-        return self.with_params(name, current + shift)
+        updates = scenarios.parameter_updates(name, self.owned(name), amount, bump=True)
+        return self.with_atom_params(updates)
 
     def freeze(self) -> MarketContext:
         """Make this market read-only (in place) and return it."""
@@ -553,43 +458,7 @@ class MarketContext(Mapping[str, YieldCurve]):
         a composite points at its components with the component label and weight on the edge;
         unregistered curves are rounded nodes labelled by the component label that reaches them.
         """
-        curves = self._curves
-        lines = ["flowchart LR"]
-        node_of: dict[int, str] = {}
-        for index, name in enumerate(curves):
-            node_of.setdefault(id(curves[name]), f"K{index}")
-        for index, (name, curve) in enumerate(curves.items()):
-            lines.append(f'    K{index}["{name}"]')
-            if node_of[id(curve)] != f"K{index}":
-                lines.append(f"    K{index} -.->|same object| {node_of[id(curve)]}")
-        drawn: set[int] = set()
-        counter = [0]
-
-        def node(curve: DiscountCurve, label: str) -> str:
-            ident = node_of.get(id(curve))
-            if ident is None:
-                ident = f"L{counter[0]}"
-                counter[0] += 1
-                node_of[id(curve)] = ident
-                lines.append(f'    {ident}(["{label}: {type(curve).__name__}, {curve.n_params} params"])')
-            return ident
-
-        def edges(curve: DiscountCurve, parent: str) -> None:
-            if id(curve) in drawn:
-                return
-            drawn.add(id(curve))
-            parts = _components(curve)
-            labels = getattr(curve, "labels", None) or tuple(str(i) for i in range(len(parts)))
-            weights = getattr(curve, "weights", (1.0,) * len(parts))
-            for label, weight, part in zip(labels, weights, parts):
-                child = node(part, label)
-                lines.append(f"    {parent} -->|{label} w={weight:g}| {child}")
-                edges(part, child)
-
-        for name, curve in curves.items():
-            if node_of[id(curve)] == f"K{list(curves).index(name)}":
-                edges(curve, node_of[id(curve)])
-        return "\n".join(lines)
+        return diagnostics.to_mermaid(self._views(), self._owners().roots)
 
     def __repr__(self) -> str:
         state = "frozen" if self._frozen else "mutable"

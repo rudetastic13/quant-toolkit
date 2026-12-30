@@ -1,5 +1,7 @@
 """MarketContext (a Mapping of curves by key, with ownership and propagating scenarios) and RateGenerator."""
 
+from unittest.mock import patch
+
 import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
@@ -8,6 +10,7 @@ from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets import HistoricalFixings
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CompositeCurve, YieldCurve, ZeroCurve, bp
+from quant_toolkit.finance.markets.ownership import resolve_ownership
 from quant_toolkit.finance.markets.rate_generator import RateGenerator
 from quant_toolkit.finance.pricing.pricers import SwapPricer
 
@@ -278,6 +281,47 @@ class TestMarketContext(UnitTest):
             self.market.bump(CURVE, np.array([1e-4]))
         with self.assertRaises(ValueError):
             self.market.bump(DISCOUNT, 1e-4)  # owns nothing: the SOFR key owns the object
+
+    def test_frozen_ownership_is_private_and_scoped_to_one_market(self):
+        market = self._chain().freeze()
+        with patch("quant_toolkit.finance.markets.context.resolve_ownership", wraps=resolve_ownership) as resolve:
+            market.leaf_owner().clear()
+            self.assertEqual(market.owned(CURVE), (self.sofr,))
+            self.assertEqual(market.curve_owner(DISCOUNT), CURVE)
+            moved = market.bump(CURVE, 1e-4)
+            self.assertEqual(resolve.call_count, 1)
+            self.assertIs(moved.owned(CURVE)[0], moved[DISCOUNT].zero_curve)
+            self.assertNotIn(id(self.sofr), moved.leaf_owner())
+            self.assertEqual(market.leaf_owner()[id(self.sofr)], CURVE)
+            self.assertEqual(resolve.call_count, 2)
+
+    def test_mutable_group_registration_changes_ownership_before_freeze(self):
+        market = MarketContext(self.as_of, {DISCOUNT: self.sofr})
+        self.assertEqual(market.owned(DISCOUNT), (self.sofr,))
+        market.group("USD").add(self.market[CURVE])
+        self.assertEqual(market.owned(DISCOUNT), ())
+        self.assertEqual(market.freeze().curve_owner(DISCOUNT), CURVE)
+        self.assertIn("K0 -.->|same object| K1", market.to_mermaid())
+
+    def test_failed_registration_leaves_no_empty_currency_group(self):
+        market = MarketContext(self.as_of)
+        with self.assertRaisesRegex(ValueError, "projection key"):
+            market.add(self.market[CURVE], funding_names=[FEDFUND])
+        self.assertEqual(list(market.groups), [])
+
+    def test_multi_atom_scenarios_rebuild_shared_nested_curves_once(self):
+        spread = _zero_curve(0.001)
+        composite = self.sofr + spread
+        market = MarketContext(self.as_of, {CURVE: composite, DISCOUNT: composite, FEDFUND: composite - 5 * bp}).freeze()
+        params = np.concatenate([atom.params for atom in market.owned(CURVE)])
+        shift = np.array([1e-4, 2e-4, 3e-4, 4e-4])
+        for moved in (market.bump(CURVE, shift), market.with_params(CURVE, params + shift)):
+            self.assertIs(moved[FEDFUND].zero_curve["base"], moved[CURVE].zero_curve)
+            self.assertIs(moved[DISCOUNT].zero_curve, moved[CURVE].zero_curve)
+            # Log discount interpolation round-trips each zero rate through a discount factor.
+            actual = np.concatenate([a.params for a in moved.owned(CURVE)])
+            np.testing.assert_allclose(actual, params + shift, rtol=0.0, atol=1e-15)
+        self.assertIs(market[CURVE].zero_curve, composite)
 
     def test_freeze_makes_the_market_read_only(self):
         self.assertIs(self.market.freeze(), self.market)

@@ -57,9 +57,14 @@ measure. `PricingProgram.reprice` below is the lower-level leg kernel call.
 parameter bumps can reuse it while the curve geometry stays compatible. A geometry
 change replaces the engine and its native gradient capability together.
 [Engine selection](../packages/finance/src/quant_toolkit/finance/pricing/engines/selection.py)
-honors explicit gradient backend choices. Each graph run owns its market-dependent
-values. Requests for just PVs and cashflows can go straight to the kernel, with
-`CashflowReport.from_kernel` assembling the report on demand.
+honors explicit gradient backend choices.
+
+The [leg graphs](../packages/finance/src/quant_toolkit/finance/pricing/graphs/legs.py)
+and [futures and swaption graphs](../packages/finance/src/quant_toolkit/finance/pricing/graphs/products.py)
+declare the public measures and their dependencies. A forward request uses the
+pricing kernel. A risk request uses the adjoint graph and shares the gradient's
+primal when the backends match. Each call creates one graph run. Cashflows,
+coupon aggregates and labelled risk reports are assembled only when requested.
 
 The [curve measures](../packages/finance/src/quant_toolkit/finance/pricing/pricers/curve_measures.py)
 share the default curve selection for DV01 and parallel gamma. The compiled leg program
@@ -67,6 +72,10 @@ groups positions on the first request that needs a default curve. A single proje
 curve takes precedence over discounting. Fixed-only positions use their discount curve.
 Ambiguous positions return NaN unless the caller supplies `curve=`. Each pricing call
 resolves the groups against the current market and computes fresh sensitivities.
+The [risk graph](../packages/finance/src/quant_toolkit/finance/pricing/graphs/curves.py)
+shares template binding and quote conversion. Without a template, DV01 sums raw
+gradient columns directly. Both gamma outputs use the same pair of market forks
+per reporting curve.
 
 For successive requests, keep a `Valuation` from a leg product or compiled leg program.
 The first request prices the batch. Later requests share intermediate results.

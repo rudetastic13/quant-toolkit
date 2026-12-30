@@ -9,11 +9,11 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, ClassVar, Sequence
+from types import MappingProxyType
+from typing import TYPE_CHECKING, ClassVar, Mapping, Sequence
 
 import numpy as np
 
-from quant_toolkit.common.graph import Run
 from quant_toolkit.finance.pricing.calculators import legs
 from quant_toolkit.finance.pricing.engines import GradientMethod, GradientResult, PricingEngine
 from quant_toolkit.finance.pricing.engines.finite_difference import finite_difference
@@ -21,29 +21,16 @@ from quant_toolkit.finance.pricing.engines.selection import PreparedEngine, sele
 from quant_toolkit.finance.pricing.graphs import ADJOINT_LEG_GRAPH, LEG_GRAPH
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 from quant_toolkit.finance.pricing.pricers.curve_measures import curve_rows
-from quant_toolkit.finance.pricing.pricers.protocol import (
-    CURVE_MEASURES,
-    MeasureContext,
-    PillarGradient,
-    declare_measures,
-    measure,
-    on_demand,
-    register_curve_measures,
-    resolve_requests,
-)
-from quant_toolkit.finance.pricing.results import CashflowReport, PricingResult
+from quant_toolkit.finance.pricing.pricers.protocol import PillarGradient, declare_measures, resolve_requests
+from quant_toolkit.finance.pricing.results import PricingResult
 from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.finance.pricing.valuation import Valuation
 
 if TYPE_CHECKING:
     from quant_toolkit.finance.markets.context import MarketContext
 
-_GRAPH_MEASURES = frozenset(LEG_GRAPH.measures)
-_BASE_MEASURES = _GRAPH_MEASURES.union(PricingResult.fields)
+_VALUATION_MEASURES = frozenset(LEG_GRAPH.measures) - {"cashflows", "par_spread"}
 _ALWAYS_PRICED = frozenset({"pv", "leg_pvs"})
-_KERNEL_MEASURES = frozenset(PricingResult.fields)
-_ADJOINT_MEASURES = CURVE_MEASURES | {"index_ladder", "funding_ladder"}
-_PARALLEL_MEASURES = CURVE_MEASURES - {"zero_ladder"}
 
 
 @dataclass
@@ -57,36 +44,32 @@ class PricingProgram:
     _warned_fallback: bool = field(default=False, init=False, repr=False, compare=False)
     _prepared: dict[Backend, PreparedEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
 
-    measures: ClassVar[frozenset[str]] = declare_measures(_BASE_MEASURES)
+    measures: ClassVar[frozenset[str]] = declare_measures(ADJOINT_LEG_GRAPH.measures)
 
     @property
     def n_positions(self) -> int:
         return int(self.inputs.n_instruments)
 
     @cached_property
-    def _flow_legs(self) -> np.ndarray:
+    def flow_legs(self) -> np.ndarray:
         """Owning leg per flow for coupon aggregation and cashflow reports."""
         ki = self.inputs
-        return np.repeat(np.arange(ki.n_legs), np.diff(np.append(ki.leg_offsets, ki.n_flows)))
+        owners = np.repeat(np.arange(ki.n_legs), np.diff(np.append(ki.leg_offsets, ki.n_flows)))
+        owners.flags.writeable = False
+        return owners
 
     @cached_property
     def coupon_geometry(self) -> legs.CouponGeometry:
         """Fixed coupon rows shared across markets, prepared on first use."""
-        return legs.coupon_geometry(self.inputs, self._flow_legs)
+        return legs.coupon_geometry(self.inputs, self.flow_legs)
 
     @cached_property
-    def _curve_rows(self) -> dict[str, np.ndarray]:
+    def curve_rows(self) -> Mapping[str, np.ndarray]:
         """Default reporting groups depend only on the compiled legs."""
-        return curve_rows(self.inputs)
-
-    def measure_cache(self, asked: frozenset[str], settings: dict, gradient: GradientResult | None) -> dict:
-        """Seed a fresh risk request with the backend and any reusable position groups."""
-        if gradient is None:
-            return {}
-        cache: dict = {"gradient_backend": gradient.backend}
-        if settings.get("curve") is None and not asked.isdisjoint(_PARALLEL_MEASURES):
-            cache["curve_rows"] = self._curve_rows
-        return cache
+        groups = curve_rows(self.inputs)
+        for rows in groups.values():
+            rows.flags.writeable = False
+        return MappingProxyType(groups)
 
     def _prepare(self, market: MarketContext, backend: Backend) -> PreparedEngine:
         """Reuse the engine and its native capability until the market geometry changes."""
@@ -151,8 +134,7 @@ class PricingProgram:
 
     def valuation(self, market: MarketContext) -> Valuation:
         """Reuse one pricing run across successive requests for this batch."""
-        run = Run(LEG_GRAPH, {"program": self, "market": market, "backend": None})
-        return Valuation(run, _GRAPH_MEASURES)
+        return Valuation(LEG_GRAPH.run(self, market), _VALUATION_MEASURES)
 
     def price(
         self,
@@ -198,84 +180,20 @@ class PricingProgram:
         TypeError
             If a setting is not recognised.
         """
-        asked = resolve_requests(requests, self.measures, PricingResult.fields)
-        if not settings and asked <= _KERNEL_MEASURES:
-            kernel = self.reprice(market, backend=backend)
-            return PricingResult(legs.pv(kernel), legs.leg_pvs(kernel), self._report(asked, kernel))
-
-        needs_gradient = not asked.isdisjoint(_ADJOINT_MEASURES)
-        graph = ADJOINT_LEG_GRAPH if needs_gradient else LEG_GRAPH
-        run = Run(graph, {"program": self, "market": market, "backend": backend})
-        targets = _ALWAYS_PRICED | (asked & _GRAPH_MEASURES)
-        values = run.get(*targets)
-        instrument_pv = values.pop("pv")
-        leg_pv = values.pop("leg_pvs")
-        kernel = run["kernel"]
-        gradient = run["adjoint"] if needs_gradient else None
-        remaining = asked - _BASE_MEASURES
-        if remaining or settings:
-            cache = self.measure_cache(remaining, settings, gradient)
-            cache["kernel"] = kernel
-            if gradient is not None:
-                cache["adjoint"] = gradient
-                if not remaining.isdisjoint(CURVE_MEASURES):
-                    cache["pillar_gradient"] = _pillar(gradient)
-            values.update(on_demand(self, market, remaining, cache, settings))
-
+        asked = resolve_requests(requests, self.measures, PricingResult.fields, settings)
+        graph = LEG_GRAPH if asked <= LEG_GRAPH.measures.keys() else ADJOINT_LEG_GRAPH
+        run = graph.run(self, market, backend=backend, settings=settings)
+        values = run.get(*sorted(asked | _ALWAYS_PRICED))
+        gradient = run["adjoint"] if graph is ADJOINT_LEG_GRAPH else None
         return PricingResult(
-            instrument_pv=instrument_pv,
-            leg_pv=leg_pv,
-            cashflows=self._report(asked, kernel),
-            extras=dict(sorted(values.items())) if len(values) > 1 else values,
+            instrument_pv=values.pop("pv"),
+            leg_pv=values.pop("leg_pvs"),
+            cashflows=values.pop("cashflows", None),
+            extras=values,
             gradient_backend=gradient.backend if gradient else None,
             gradient_method=gradient.method if gradient else None,
         )
 
-    def _report(self, asked: frozenset[str], kernel: KernelResult) -> CashflowReport | None:
-        """Build flow ownership and the report only when requested."""
-        if "cashflows" in asked:
-            return CashflowReport.from_kernel(self.inputs, kernel, self._flow_legs)
-        return None
-
     def pillar_gradient(self, market: MarketContext, *, backend: Backend | None = None) -> PillarGradient:
         """Total projection and funding risk from the selected gradient engine."""
-        return _pillar(self.gradient(market, backend=backend))
-
-
-def _pillar(result: GradientResult) -> PillarGradient:
-    return PillarGradient(
-        result.layout, result.instrument_total_gradient, result.primal.instrument_pv, result.backend, result.method
-    )
-
-
-register_curve_measures(PricingProgram, lambda program: program.inputs)
-
-
-def _leg_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext, *, funding: bool):
-    """Label role-specific gradients using the requested pricing engine's PV."""
-    from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
-
-    if "adjoint" not in context.cache:
-        context.cache["adjoint"] = program.gradient(market)
-    gradient = context.cache["adjoint"]
-    values = gradient.instrument_funding_gradient if funding else gradient.instrument_index_gradient
-    kernel = context.cache.get("kernel", gradient.primal)
-    return context.ladder(market, PillarRisk.from_layout(gradient.layout, values, kernel.instrument_pv))
-
-
-@measure(PricingProgram, "index_ladder")
-def _index_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext):
-    """Curve sensitivity through projection only."""
-    return _leg_ladder(program, market, context, funding=False)
-
-
-@measure(PricingProgram, "funding_ladder")
-def _funding_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext):
-    """Curve sensitivity through discounting only."""
-    return _leg_ladder(program, market, context, funding=True)
-
-
-@measure(PricingProgram, "par_spread")
-def _par_spread(program: PricingProgram, market: MarketContext, context: MeasureContext) -> np.ndarray:
-    """Annual decimal spread that gives zero PV on the quoted basis leg."""
-    return legs.par_spread(program.inputs, program.spread_legs, context.cache["kernel"])
+        return ADJOINT_LEG_GRAPH.run(self, market, gradient_backend=backend)["pillar_gradient"]

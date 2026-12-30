@@ -15,7 +15,14 @@ from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
 from quant_toolkit.finance.pricing import Valuation
-from quant_toolkit.finance.pricing.graphs import LEG_GRAPH
+from quant_toolkit.finance.pricing.graphs import (
+    ADJOINT_FUTURES_GRAPH,
+    ADJOINT_LEG_GRAPH,
+    ADJOINT_SWAPTION_GRAPH,
+    FUTURES_GRAPH,
+    LEG_GRAPH,
+    SWAPTION_GRAPH,
+)
 from quant_toolkit.finance.pricing.pricers import LegPricer
 from quant_toolkit.finance.pricing.pricers.curve_measures import curve_rows, position_curves
 from quant_toolkit.finance.pricing.types import Backend
@@ -335,6 +342,45 @@ class TestParallelGamma(UnitTest):
             notional=10e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=self.as_of
         )
         self.option = Swaption(notional=10e6, strike=0.046, expiry="1Y", swap_tenor="5Y", as_of=self.as_of)
+
+    def test_product_graphs_share_one_gradient_and_fork_only_for_gamma(self):
+        future = SofrFuture.from_contract_month(contract="SR3", month="U26", as_of=self.as_of, entry_price=96.0)
+        for instrument, forward, graph, field in (
+            (self.swap, LEG_GRAPH, ADJOINT_LEG_GRAPH, "pv"),
+            (self.option, SWAPTION_GRAPH, ADJOINT_SWAPTION_GRAPH, "vega"),
+            (future, FUTURES_GRAPH, ADJOINT_FUTURES_GRAPH, "price"),
+        ):
+            with self.subTest(type(instrument).__name__):
+                program = compile_instruments([instrument], backend=Backend.Numba)
+                self.assertEqual(program.measures, frozenset(graph.measures))
+                self.assertNotIn("adjoint", forward.closure("kernel"))
+                run = graph.run(program, self.market, profile=True)
+                base = run.get(field, "dv01")
+                self.assertNotIn("zero_ladder", [event.key for event in run.events])
+                run.get("zero_ladder", "gamma_ladder", "gamma_1bp")
+                keys = [event.key for event in run.events if event.parent_id is None]
+                for key in ("adjoint", "pillar_gradient", "reported_gradient", "curve_groups", "parallel_gamma"):
+                    self.assertEqual(keys.count(key), 1)
+                children = [event for event in run.events if event.parent_id is not None and event.key == "adjoint"]
+                self.assertEqual(len(children), 2)
+                np.testing.assert_array_equal(base[field], forward.run(program, self.market)[field])
+                np.testing.assert_allclose(run["gamma_ladder"].values.sum(axis=1), run["gamma_1bp"], rtol=1e-12)
+                changed = self.market.bump(CURVE, 1e-3)
+                fork = run.fork({"market": changed})
+                self.assertIn("adjoint", fork.pending("dv01"))
+                np.testing.assert_array_equal(fork["dv01"], program.price(changed, ["dv01"]).get("dv01"))
+                self.assertIs(run["dv01"], base["dv01"])
+
+    def test_template_fork_reuses_gradient_and_transforms_quotes_once(self):
+        program = compile_instruments([self.swap], backend=Backend.Numba)
+        base = ADJOINT_LEG_GRAPH.run(program, self.market, profile=True)
+        pillar = base["zero_ladder"]
+        quoted = base.fork({"settings": {"template": self._template()}})
+        quoted.get("dv01", "zero_ladder", "gamma_1bp", "gamma_ladder")
+        self.assertIs(quoted["adjoint"], base["adjoint"])
+        self.assertIs(base["zero_ladder"], pillar)
+        self.assertIs(quoted["reported_gradient"], quoted["zero_ladder"])
+        np.testing.assert_allclose(quoted["dv01"], quoted["zero_ladder"].values.sum(axis=1) * BP, rtol=1e-12)
 
     def test_gamma_1bp_is_the_change_in_dv01_per_bp(self):
         for instrument in (self.swap, self.option):
