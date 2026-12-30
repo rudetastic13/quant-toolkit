@@ -39,6 +39,13 @@ def _quadratic_reference(x: np.ndarray, y: np.ndarray, alpha: float, beta: float
 
 class TestProtocols(UnitTest):
 
+    def test_scheme_locality(self):
+        self.assertIs(Flat.is_local, True)
+        self.assertIs(Linear.is_local, True)
+        self.assertIs(Cubic.is_local, False)
+        self.assertIs(Quadratic.is_local, False)
+        self.assertIs(Mixed.is_local, False)
+
     def test_schemes_satisfy_protocols(self):
         for scheme in (Flat(), Linear(), Cubic(), Quadratic(), Mixed(Linear(), Cubic(), 2)):
             with self.subTest(scheme=scheme):

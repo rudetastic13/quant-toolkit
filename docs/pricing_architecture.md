@@ -206,6 +206,18 @@ For example, an annual reset on a one-month index should take a one-month fixing
 hold it across coupons. Preserve aligned swap results and test both the projection and
 basis ladders when a term curve shares a SOFR base.
 
+### Adding a coupon column
+
+In `instruments/leg/coupon.py`, add the scalar field to `CouponRow` and populate it
+in the relevant coupon's `to_row()` method. Keep absent bounds as `None` and explicit
+zero bounds as `0.0`. The leg pricer requests one row per event.
+
+Add the matching array to `CouponTerms` in `pricing/kernels/specs.py` and to
+`KernelInputs` in `pricing/kernels/inputs.py`. For a new optional bound, define its
+numeric sentinel in `_UNBOUNDED`. This also supplies the default for principal payments.
+The compiler allocates and copies rate columns by name as `float64`. Implement the
+pricing and sensitivity rules in the relevant engines and test backend parity.
+
 ---
 
 ## 5. Patterns in use

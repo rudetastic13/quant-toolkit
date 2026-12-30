@@ -5,6 +5,9 @@ Flagship cases:
 - par compounded-SOFR swap -> net PV ~ 0 (fixed leg + compounded leg in one reprice),
 - a piecewise fixed -> compounded -> fixed leg (arbitrary switches).
 """
+
+from dataclasses import replace
+
 import numpy as np
 
 from quant_toolkit.common.testing import UnitTest
@@ -15,8 +18,15 @@ from quant_toolkit.finance.instruments.schedules.amortization import principal_f
 from quant_toolkit.finance.instruments.schedules.payment_schedule import build_leg_schedules, governing_index
 from quant_toolkit.finance.instruments.enums import MarginTreatment, PrincipalExchange
 from quant_toolkit.finance.pricing.engines.numpy.program import NumpyProgram
-from quant_toolkit.finance.pricing.kernels import CouponTerms, LegSpec, compile_portfolio
-from quant_toolkit.finance.pricing.kernels.inputs import NO_CAP, NO_FLOOR
+from quant_toolkit.finance.pricing.kernels import (
+    NO_CAP,
+    NO_CURVE,
+    NO_FLOOR,
+    CouponRow,
+    CouponTerms,
+    LegSpec,
+    compile_portfolio,
+)
 from quant_toolkit.finance.pricing.types import RateKind
 
 ACT360 = DayCountMethod.Actual360
@@ -28,15 +38,15 @@ def _notional(ps, amount: float = 100.0) -> np.ndarray:
     return np.full(ps.n_periods, amount)
 
 
-def _fixed(rate: float) -> tuple:
-    return (RateKind.Fixed, rate, 0.0, NO_FLOOR, NO_CAP, NO_FLOOR, MarginTreatment.Inclusive)
+def _fixed(rate: float) -> CouponRow:
+    return CouponRow(RateKind.Fixed, fixed_rate=rate)
 
 
-def _compounded(*, index_floor=NO_FLOOR, cap=NO_CAP, floor=NO_FLOOR) -> tuple:
-    return (RateKind.Compounded, 0.0, 0.0, index_floor, cap, floor, MarginTreatment.Inclusive)
+def _compounded(*, index_floor=NO_FLOOR, cap=NO_CAP, floor=NO_FLOOR) -> CouponRow:
+    return CouponRow(RateKind.Compounded, index_floor=index_floor, cap=cap, floor=floor)
 
 
-def _coupon(ps, *events: tuple[Date, tuple]) -> CouponTerms:
+def _coupon(ps, *events: tuple[Date, CouponRow]) -> CouponTerms:
     """Resolve dated coupon rows onto the schedule's accrual periods."""
     anchors = np.array([date.to_numpy() for date, _ in events], dtype="datetime64[D]")
     return CouponTerms.from_events([row for _, row in events], governing_index(anchors, ps.accrual_starts))
@@ -55,6 +65,91 @@ def _annual_schedule(years=4, build_obs=False):
         ACT360, BDC.ModifiedFollowing, CAL, build_observations=build_obs, reset_frequency=Frequency.Daily,
     )
     return (ps, obs) if build_obs else ps
+
+
+class TestPortfolioLayout(UnitTest):
+    def test_empty_portfolio_has_typed_columns(self):
+        inputs = compile_portfolio([])
+        self.assertEqual((inputs.n_legs, inputs.n_flows, inputs.n_instruments, inputs.n_obs_periods), (0, 0, 0, 0))
+        self.assertEqual(inputs.curve_names, [])
+        self.assertEqual(inputs.obs_starts.dtype, np.dtype("datetime64[D]"))
+        self.assertEqual(inputs.obs_offsets.dtype, np.intp)
+        for name in CouponRow._fields:
+            dtype = np.int8 if name in ("margin", "rate_kind") else np.float64
+            np.testing.assert_array_equal(getattr(inputs, name), np.empty(0, dtype=dtype), strict=True)
+
+    def test_coupon_columns_and_principal_defaults(self):
+        ps = _annual_schedule(2)
+        floating = CouponRow(
+            RateKind.Float, spread=0.001, index_floor=0.0, cap=0.07, floor=0.02, margin=MarginTreatment.Exclusive
+        )
+        coupon = CouponTerms.from_events([floating, _fixed(0.03)], np.array([1, 0]))
+        leg = LegSpec(ps, coupon, -1.0, "USD.STDCSA", CURVE, _notional(ps), 0, ps.payment_dates[-1:], np.array([100.0]))
+        inputs = compile_portfolio([leg])
+        np.testing.assert_array_equal(inputs.proj_curve, [NO_CURVE, 1, NO_CURVE])
+        np.testing.assert_array_equal(inputs.is_principal, [False, False, True])
+        principal = CouponRow(RateKind.Fixed, fixed_rate=1.0, index_floor=NO_FLOOR, cap=NO_CAP, floor=NO_FLOOR)
+        for name in CouponRow._fields:
+            with self.subTest(name=name):
+                column = getattr(inputs, name)
+                self.assertTrue(column.flags.c_contiguous)
+                np.testing.assert_array_equal(column[:2], getattr(coupon, name), strict=True)
+                self.assertEqual(column[2], getattr(principal, name))
+        np.testing.assert_array_equal(inputs.index_floor, [NO_FLOOR, 0.0, NO_FLOOR])
+        np.testing.assert_array_equal(inputs.cap, [NO_CAP, 0.07, NO_CAP])
+        np.testing.assert_array_equal(inputs.floor, [NO_FLOOR, 0.02, NO_FLOOR])
+
+    def test_observation_blocks_skip_fixed_rows_and_principal_across_legs(self):
+        ps, obs = _annual_schedule(4, build_obs=True)
+        events = [_compounded(), _fixed(0.04), CouponRow(RateKind.Averaged)]
+        coupon = CouponTerms.from_events(events, np.array([0, 1, 2, 0]))
+        leg = LegSpec(
+            ps, coupon, 1.0, "USD.STDCSA", CURVE, _notional(ps), 0, ps.payment_dates[-1:], np.array([100.0]), obs
+        )
+        other = replace(
+            leg, instrument=1, projection_curve="USD.FEDFUND.1D", observation_schedule=replace(obs, plain_daily=False)
+        )
+        inputs = compile_portfolio([leg, other])
+        self.assertEqual(inputs.curve_names, ["USD.STDCSA", CURVE, "USD.FEDFUND.1D"])
+        np.testing.assert_array_equal(inputs.leg_offsets, [0, 5])
+        np.testing.assert_array_equal(inputs.obs_flow, [0, 2, 3, 5, 7, 8])
+        np.testing.assert_array_equal(inputs.obs_proj_curve, [1, 1, 1, 2, 2, 2])
+        np.testing.assert_array_equal(inputs.obs_plain_daily, [True, True, True, False, False, False])
+        keep = (obs.interest_starts < ps.accrual_starts[1]) | (obs.interest_starts >= ps.accrual_starts[2])
+        starts = obs.interest_starts[keep]
+        offsets = np.searchsorted(starts, ps.accrual_starts[[0, 2, 3]])
+        np.testing.assert_array_equal(inputs.obs_offsets, np.r_[offsets, offsets + starts.size])
+        np.testing.assert_array_equal(inputs.obs_starts, np.tile(obs.fixing_starts[keep], 2))
+        np.testing.assert_array_equal(inputs.obs_ends, np.tile(obs.fixing_ends[keep], 2))
+        np.testing.assert_array_equal(inputs.obs_w, np.tile(obs.weights[keep], 2))
+
+    def test_instrument_count_uses_highest_index_in_any_leg(self):
+        ps = _annual_schedule(2)
+        coupon = _coupon(ps, (Date(2026, 6, 1), _fixed(0.03)))
+        leg = LegSpec(ps, coupon, 1.0, CURVE, None, _notional(ps))
+        inputs = compile_portfolio([replace(leg, instrument=i) for i in (0, 2, 2, 1)])
+        self.assertEqual(inputs.n_instruments, 3)
+        np.testing.assert_array_equal(inputs.leg_instrument, [0, 2, 2, 1])
+        np.testing.assert_array_equal(inputs.leg_offsets, [0, 2, 4, 6])
+
+    def test_observation_requirements_are_checked_per_leg(self):
+        ps, obs = _annual_schedule(2, build_obs=True)
+        coupon = _coupon(ps, (Date(2026, 6, 1), _compounded()))
+        leg = LegSpec(ps, coupon, 1.0, CURVE, CURVE, _notional(ps), observation_schedule=obs)
+        with self.assertRaisesRegex(ValueError, "require an observation schedule"):
+            compile_portfolio([leg, replace(leg, observation_schedule=None)])
+        single = _coupon(ps, (Date(2026, 6, 1), CouponRow(RateKind.Float)))
+        with self.assertRaisesRegex(ValueError, "one observation per accrual period"):
+            compile_portfolio([leg, replace(leg, coupon=single)])
+
+    def test_mismatched_columns_cannot_broadcast(self):
+        ps = _annual_schedule(2)
+        coupon = _coupon(ps, (Date(2026, 6, 1), _fixed(0.03)))
+        leg = LegSpec(ps, coupon, 1.0, CURVE, None, _notional(ps))
+        with self.assertRaisesRegex(ValueError, "coupon cap"):
+            compile_portfolio([replace(leg, coupon=replace(coupon, cap=np.array([0.03])))])
+        with self.assertRaisesRegex(ValueError, "principal dates and amounts"):
+            compile_portfolio([replace(leg, principal_amounts=np.array([100.0]))])
 
 
 class TestFixedStepUpBond(UnitTest):

@@ -38,6 +38,11 @@ class CurveInterpolator(IntEnum):
     def resolve(self) -> tuple[CurveSpace, Interpolator]:
         return _SCHEMES[self]
 
+    @property
+    def is_local(self) -> bool:
+        """Whether changing a node value can affect only its adjacent intervals."""
+        return self.resolve()[1].is_local
+
 
 _SCHEMES: dict[CurveInterpolator, tuple[CurveSpace, Interpolator]] = {
     CurveInterpolator.LogLinearDF: (CurveSpace.LogDF, Linear()),

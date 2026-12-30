@@ -6,11 +6,13 @@ also serving as the ``USD.STDCSA`` discount curve) and recover the true node DFs
 validation failures, explicit market composition, and that the input market is never mutated.
 """
 
+from typing import ClassVar
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from quant_toolkit.common.math.interpolation import Linear
 from quant_toolkit.common.testing import UnitTest
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets import HistoricalFixings
@@ -18,6 +20,7 @@ from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve, ZeroCurve
 from quant_toolkit.finance.pricing.types import Backend
 from quant_toolkit.finance.pricing.calibration import (
+    LOCAL_INTERPOLATORS,
     Bootstrapper,
     CurveCalibrator,
     CurveDefinition,
@@ -196,9 +199,28 @@ class TestCurveCalibrator(UnitTest):
         # Calibration returns mathematical state and never mutates the input market.
         self.assertNotIn(CURVE, self.base)
 
+    def test_named_local_interpolators(self):
+        local = {CurveInterpolator.LogLinearDF, CurveInterpolator.RateLinear}
+        self.assertEqual(LOCAL_INTERPOLATORS, local)
+        for scheme in CurveInterpolator:
+            with self.subTest(scheme=scheme):
+                self.assertIs(scheme.is_local, scheme in local)
+                self.assertIs(CurveDefinition(CURVE, scheme).is_local, scheme.is_local)
+
+    def test_bootstrap_uses_declared_locality(self):
+        class LocalScheme:
+            is_local: ClassVar[bool] = True
+            fit = Linear().fit
+
+        defn = CurveDefinition(CURVE, LocalScheme(), discount_keys=("USD.STDCSA",))
+        self.assertTrue(defn.is_local)
+        result = CurveCalibrator(self.helpers, Bootstrapper(), defn).calibrate(self.base)
+        np.testing.assert_allclose(result.zero_curve.dfs, self.true.dfs, atol=1e-9)
+
     def test_bootstrap_rejects_global_interpolator(self):
         defn = CurveDefinition("USD.SOFR.1D", CurveInterpolator.LogCubicDF, discount_keys=("USD.STDCSA",))
-        with self.assertRaises(ValueError):
+        self.assertFalse(defn.is_local)
+        with self.assertRaisesRegex(ValueError, "requires a local interpolator"):
             CurveCalibrator(self.helpers, Bootstrapper(), defn).calibrate(self.base)
 
     def test_duplicate_pillars_raise(self):

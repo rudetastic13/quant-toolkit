@@ -13,6 +13,7 @@ from quant_toolkit.finance.instruments.leg import (
     PaymentConvention,
     Amortization,
     CouponEvent,
+    CouponRow,
     CouponSchedule,
     FixedCoupon,
     FloatingCoupon,
@@ -54,6 +55,33 @@ def _program(*legs: Leg) -> PricingProgram:
         leg.validate()
     specs = [leg_spec(leg, 1.0, FUNDING, INDEX, i) for i, leg in enumerate(legs)]
     return PricingProgram(compile_portfolio(specs))
+
+
+class TestCouponRow(UnitTest):
+    def test_fixed_rate_preserves_sign_and_leaves_bounds_unset(self):
+        row = FixedCoupon(-0.005).to_row()
+        self.assertEqual(row, CouponRow(RateKind.Fixed, fixed_rate=-0.005))
+        self.assertIsNone(row.index_floor)
+        self.assertIsNone(row.floor)
+        self.assertIsNone(row.cap)
+
+    def test_floating_terms_preserve_zero_and_optional_bounds(self):
+        coupon = FloatingCoupon(
+            KEY,
+            rate_kind=RateKind.Compounded,
+            spread=-0.002,
+            index_floor=0.0,
+            cap=0.07,
+            margin_treatment=MarginTreatment.Exclusive,
+        )
+        row = coupon.to_row()
+        self.assertIs(row.rate_kind, RateKind.Compounded)
+        self.assertIs(row.margin, MarginTreatment.Exclusive)
+        self.assertEqual(row.spread, -0.002)
+        self.assertEqual(row.index_floor, 0.0)
+        self.assertEqual(row.cap, 0.07)
+        self.assertIsNone(row.floor)
+        self.assertEqual(replace(coupon, floor=-0.01, cap=None).to_row().floor, -0.01)
 
 
 class TestLeg(UnitTest):
