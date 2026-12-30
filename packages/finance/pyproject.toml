@@ -22,3 +22,20 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "quant_toolkit.finance._core" = ["*.pyi"]
+
+[tool.pytest.ini_options]
+testpaths = ["src/quant_toolkit/finance/tests"]
+consider_namespace_packages = true
+addopts = ["--import-mode=importlib", "--cov=quant_toolkit.finance", "--cov-report=html"]
+markers = ["unit", "integration", "regression", "performance", "hypothesis", "datemath", "risk", "calibration"]
+
+# Coverage reads the configuration in the working directory when invoked here.
+[tool.coverage.run]
+branch = true
+source = ["quant_toolkit.finance"]
+omit = ["*/quant_toolkit/finance/tests/*", "*/quant_toolkit/finance/_core/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80
+exclude_also = ["raise NotImplementedError", "@overload"]

@@ -25,4 +25,14 @@ jobs:
       - run: pip install -e packages/common -e packages/finance -e ".[dev]"
       - run: ruff check .
       # Shared runners are too noisy for the benchmarks.
-      - run: pytest -m "not performance" --no-cov
+      - name: Test common with branch coverage
+        run: python -m pytest packages/common -m "not performance"
+      - name: Test finance with branch coverage
+        run: python -m pytest packages/finance -m "not performance"
+      - name: Save HTML coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.os }}
+          path: cov-reports/
+          if-no-files-found: warn

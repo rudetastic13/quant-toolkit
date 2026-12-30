@@ -18,3 +18,20 @@ dependencies = [
 where = ["src"]
 include = ["quant_toolkit.common", "quant_toolkit.common.*"]
 namespaces = true
+
+[tool.pytest.ini_options]
+testpaths = ["src/quant_toolkit/common/tests"]
+consider_namespace_packages = true
+addopts = ["--import-mode=importlib", "--cov=quant_toolkit.common", "--cov-report=html"]
+markers = ["unit", "integration", "regression", "performance", "hypothesis"]
+
+# Coverage reads the configuration in the working directory when invoked here.
+[tool.coverage.run]
+branch = true
+source = ["quant_toolkit.common"]
+omit = ["*/quant_toolkit/common/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80
+exclude_also = ["raise NotImplementedError", "@overload"]
