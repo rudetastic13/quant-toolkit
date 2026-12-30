@@ -53,6 +53,21 @@ selects the registered pricer. Leg, futures, and swaption programs share the
 Call `program.price(market, requests)` for product results and `result.get(name)` for a
 measure. `PricingProgram.reprice` below is the lower-level leg kernel call.
 
+`PricingProgram` keeps one prepared engine per backend. Separate valuations and
+parameter bumps can reuse it while the curve geometry stays compatible. A geometry
+change replaces the engine and its native gradient capability together.
+[Engine selection](../packages/finance/src/quant_toolkit/finance/pricing/engines/selection.py)
+honors explicit gradient backend choices. Each graph run owns its market-dependent
+values. Requests for just PVs and cashflows can go straight to the kernel, with
+`CashflowReport.from_kernel` assembling the report on demand.
+
+The [curve measures](../packages/finance/src/quant_toolkit/finance/pricing/pricers/curve_measures.py)
+share the default curve selection for DV01 and parallel gamma. The compiled leg program
+groups positions on the first request that needs a default curve. A single projection
+curve takes precedence over discounting. Fixed-only positions use their discount curve.
+Ambiguous positions return NaN unless the caller supplies `curve=`. Each pricing call
+resolves the groups against the current market and computes fresh sensitivities.
+
 For successive requests, keep a `Valuation` from a leg product or compiled leg program.
 The first request prices the batch. Later requests share intermediate results.
 

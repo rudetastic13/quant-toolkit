@@ -162,6 +162,17 @@ class TestSwaptions(UnitTest):
         result = SwaptionPricer().price([self._option(True)], self.market)
         self.assertGreater(result.greeks.vega[0], 0.0)
 
+    def test_mixed_cube_greeks_match_individually_priced_options(self):
+        self.market.vols.bind("USD.SOFR.LN", ModelVolCube(FlatVolSurface(0.25), VolUnits.Lognormal))
+        options = [self._option(False), self._option(True, "USD.SOFR.LN"), self._option(True)]
+        pricer = SwaptionPricer()
+        batch = pricer.price(options, self.market)
+        singles = [pricer.price([option], self.market) for option in options]
+        for field in dataclasses.fields(batch.greeks):
+            with self.subTest(greek=field.name):
+                expected = [getattr(single.greeks, field.name)[0] for single in singles]
+                np.testing.assert_allclose(getattr(batch.greeks, field.name), expected, rtol=1e-12, atol=1e-12)
+
     def test_numpy_and_numba_backends_agree(self):
         options = [self._option(True), self._option(False)]
         via_numpy = SwaptionPricer().price(options, self.market, backend=Backend.Numpy)
@@ -218,10 +229,10 @@ class TestSwaptions(UnitTest):
 
     def test_cube_units_pick_the_option_model(self):
         # the same contract prices Bachelier off a Normal cube and Black off a Lognormal one
-        option = self._option(True)
-        normal = SwaptionPricer().price([option], self.market)
+        program = SwaptionPricer().compile([self._option(True)])
+        normal = program.price(self.market)
         self.market.vols.rebind(CURVE, ModelVolCube(FlatVolSurface(0.25), VolUnits.Lognormal))
-        lognormal = SwaptionPricer().price([option], self.market)
+        lognormal = program.price(self.market)
         unit = black_greeks(lognormal.forward, np.array([0.04]), np.array([1.0]), np.array([0.25]), is_call=True)
         np.testing.assert_allclose(lognormal.pv, lognormal.annuity * unit.value, rtol=1e-12)
         self.assertNotAlmostEqual(float(normal.pv[0]), float(lognormal.pv[0]), places=2)

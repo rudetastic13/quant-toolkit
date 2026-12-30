@@ -1,14 +1,7 @@
-"""PricingProgram — the compile-once / reprice-many primitive.
+"""Compile-once pricing for a batch of legs across market scenarios.
 
-``PricingProgram`` wraps the columnar ``KernelInputs`` produced by the compiler: instruments
-are *compiled* into a program once, then *run* (repriced) against any market.  A scenario or
-curve shock is a single ``reprice(market)`` over the *same* compiled arrays — no instrument
-rebuild.  This is the structural fix for the legacy approach that rebuilt the whole trade per
-shocked curve.  The future Sensitivities layer bumps the market and calls ``reprice`` here.
-
-It is intentionally NOT called "Portfolio" — it has no positions, P&L, or book identity;
-that word is reserved for the book abstraction designed in docs/portfolio_and_scenarios.md,
-which sits on top of this.
+The program retains contract geometry and compatible prepared engines. Each
+valuation owns its graph run, market-dependent values and requested results.
 """
 
 from __future__ import annotations
@@ -22,26 +15,20 @@ import numpy as np
 
 from quant_toolkit.common.graph import Run
 from quant_toolkit.finance.pricing.calculators import legs
-from quant_toolkit.finance.pricing.engines import (
-    DifferentiableEngine,
-    GradientMethod,
-    GradientResult,
-    PricingEngine,
-    program_class,
-)
+from quant_toolkit.finance.pricing.engines import GradientMethod, GradientResult, PricingEngine
 from quant_toolkit.finance.pricing.engines.finite_difference import finite_difference
+from quant_toolkit.finance.pricing.engines.selection import PreparedEngine, select_gradient_engine
 from quant_toolkit.finance.pricing.graphs import ADJOINT_LEG_GRAPH, LEG_GRAPH
 from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
+from quant_toolkit.finance.pricing.pricers.curve_measures import curve_rows
 from quant_toolkit.finance.pricing.pricers.protocol import (
     CURVE_MEASURES,
     MeasureContext,
     PillarGradient,
     declare_measures,
-    dv01_from,
-    gamma_1bp_from,
-    gamma_ladder_from,
     measure,
     on_demand,
+    register_curve_measures,
     resolve_requests,
 )
 from quant_toolkit.finance.pricing.results import CashflowReport, PricingResult
@@ -54,6 +41,9 @@ if TYPE_CHECKING:
 _GRAPH_MEASURES = frozenset(LEG_GRAPH.measures)
 _BASE_MEASURES = _GRAPH_MEASURES.union(PricingResult.fields)
 _ALWAYS_PRICED = frozenset({"pv", "leg_pvs"})
+_KERNEL_MEASURES = frozenset(PricingResult.fields)
+_ADJOINT_MEASURES = CURVE_MEASURES | {"index_ladder", "funding_ladder"}
+_PARALLEL_MEASURES = CURVE_MEASURES - {"zero_ladder"}
 
 
 @dataclass
@@ -65,8 +55,7 @@ class PricingProgram:
     spread_legs: tuple[int, ...] = ()  # quoted leg indices, including zero-spread basis swaps
     gradient_backend: Backend | None = field(default=None, kw_only=True)
     _warned_fallback: bool = field(default=False, init=False, repr=False, compare=False)
-    _native: dict[Backend, DifferentiableEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _prepared: dict[Backend, PricingEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _prepared: dict[Backend, PreparedEngine] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     measures: ClassVar[frozenset[str]] = declare_measures(_BASE_MEASURES)
 
@@ -85,48 +74,37 @@ class PricingProgram:
         """Fixed coupon rows shared across markets, prepared on first use."""
         return legs.coupon_geometry(self.inputs, self._flow_legs)
 
-    def prepare(self, market: MarketContext, *, backend: Backend | None = None) -> PricingEngine:
-        """The engine program for ``backend``, prepared against ``market`` and cached per backend.
+    @cached_property
+    def _curve_rows(self) -> dict[str, np.ndarray]:
+        """Default reporting groups depend only on the compiled legs."""
+        return curve_rows(self.inputs)
 
-        Preparation is keyed to the market's curve geometry (origin, pillars, schemes): scenario and
-        bump markets share it, and a market with a different geometry rebuilds it.  The engine is
-        looked up in ``program_registry``, so a new backend needs no change here.
-        """
-        selected = self.backend if backend is None else Backend(backend)
-        prepared = self._prepared.get(selected)
-        if prepared is None or not prepared.compatible(market):
-            prepared = program_class(selected)(self.inputs, market)
-            self._prepared[selected] = prepared
-            if isinstance(prepared, DifferentiableEngine):
-                self._native[selected] = prepared
-            else:
-                self._native.pop(selected, None)
+    def measure_cache(self, asked: frozenset[str], settings: dict, gradient: GradientResult | None) -> dict:
+        """Seed a fresh risk request with the backend and any reusable position groups."""
+        if gradient is None:
+            return {}
+        cache: dict = {"gradient_backend": gradient.backend}
+        if settings.get("curve") is None and not asked.isdisjoint(_PARALLEL_MEASURES):
+            cache["curve_rows"] = self._curve_rows
+        return cache
+
+    def _prepare(self, market: MarketContext, backend: Backend) -> PreparedEngine:
+        """Reuse the engine and its native capability until the market geometry changes."""
+        prepared = self._prepared.get(backend)
+        if prepared is None or not prepared.engine.compatible(market):
+            prepared = PreparedEngine.build(self.inputs, market, backend)
+            self._prepared[backend] = prepared
         return prepared
 
-    def _gradient_engine(
-        self, market: MarketContext, method: GradientMethod, backend: Backend | None, pricing_backend: Backend | None
-    ) -> tuple[Backend, PricingEngine]:
-        """Resolve capability before execution. Failures in preparation or pricing propagate."""
-        if method not in ("auto", "native", "finite_difference"):
-            raise ValueError(f"unknown gradient method {method!r}")
-        pin = self.gradient_backend if backend is None else backend
-        pricing = self.backend if pricing_backend is None else Backend(pricing_backend)
-        selected = pricing if pin is None else Backend(pin)
-        engine = self.prepare(market, backend=selected)
-        if method == "finite_difference" or selected in self._native:
-            return selected, engine
-        if pin is None and selected != Backend.Numba:
-            candidate = self.prepare(market, backend=Backend.Numba)
-            if Backend.Numba in self._native:
-                return Backend.Numba, candidate
-        if method == "native":
-            raise NotImplementedError(f"no native gradient available for {selected.name}")
-        return selected, engine
+    def prepare(self, market: MarketContext, *, backend: Backend | None = None) -> PricingEngine:
+        """Return the selected pricing engine prepared for this market's curve geometry."""
+        selected = self.backend if backend is None else Backend(backend)
+        return self._prepare(market, selected).engine
 
     def native_backend(self, market: MarketContext) -> Backend | None:
         """Return the selected native gradient backend, or None for numerical risk."""
-        selected, _ = self._gradient_engine(market, "auto", None, None)
-        return selected if selected in self._native else None
+        selected = select_gradient_engine(self._prepare, market, self.backend, self.gradient_backend)
+        return selected.backend if selected.native is not None else None
 
     def gradient(
         self,
@@ -143,20 +121,20 @@ class PricingProgram:
         prefer the effective pricing engine, then Numba, then central differences.
         The finite difference step is in absolute parameter units.
         """
-        selected, engine = self._gradient_engine(market, method, backend, pricing_backend)
-        if method != "finite_difference" and selected in self._native:
-            result = self._native[selected].value_and_grad(market)
-            if result.backend != selected:
-                result = replace(result, backend=selected)
-            return result
+        pricing = self.backend if pricing_backend is None else Backend(pricing_backend)
+        pin = self.gradient_backend if backend is None else backend
+        selected = select_gradient_engine(self._prepare, market, pricing, pin, method)
+        if method != "finite_difference" and selected.native is not None:
+            result = selected.native.value_and_grad(market)
+            return result if result.backend == selected.backend else replace(result, backend=selected.backend)
         if method == "auto" and not self._warned_fallback:
             warnings.warn(
-                f"{selected.name} gradient using finite differences (two reprices per curve parameter)",
+                f"{selected.backend.name} gradient using finite differences (two reprices per curve parameter)",
                 RuntimeWarning,
                 stacklevel=2,
             )
             self._warned_fallback = True
-        return finite_difference(self.inputs, market, engine, selected, step=step)
+        return finite_difference(self.inputs, market, selected.engine, selected.backend, step=step)
 
     def pricing_kernel(
         self, market: MarketContext, gradient: GradientResult | None, backend: Backend | None = None
@@ -221,10 +199,9 @@ class PricingProgram:
             If a setting is not recognised.
         """
         asked = resolve_requests(requests, self.measures, PricingResult.fields)
-        # PV-only and calibration calls need just the two arrays already returned by the kernel.
-        if not settings and asked <= _ALWAYS_PRICED:
+        if not settings and asked <= _KERNEL_MEASURES:
             kernel = self.reprice(market, backend=backend)
-            return PricingResult(legs.pv(kernel), legs.leg_pvs(kernel))
+            return PricingResult(legs.pv(kernel), legs.leg_pvs(kernel), self._report(asked, kernel))
 
         needs_gradient = not asked.isdisjoint(_ADJOINT_MEASURES)
         graph = ADJOINT_LEG_GRAPH if needs_gradient else LEG_GRAPH
@@ -233,52 +210,32 @@ class PricingProgram:
         values = run.get(*targets)
         instrument_pv = values.pop("pv")
         leg_pv = values.pop("leg_pvs")
-
-        # Risk and basis spread requests share the graph's pass with the coupon measures.
+        kernel = run["kernel"]
         gradient = run["adjoint"] if needs_gradient else None
         remaining = asked - _BASE_MEASURES
         if remaining or settings:
-            cache = {"kernel": run["kernel"]}
+            cache = self.measure_cache(remaining, settings, gradient)
+            cache["kernel"] = kernel
             if gradient is not None:
                 cache["adjoint"] = gradient
-                cache["gradient_backend"] = gradient.backend
+                if not remaining.isdisjoint(CURVE_MEASURES):
+                    cache["pillar_gradient"] = _pillar(gradient)
             values.update(on_demand(self, market, remaining, cache, settings))
 
-        # Preserve the existing extras order across graph and registry measures.
-        if len(values) > 1:
-            values = dict(sorted(values.items()))
-        cashflows = self._cashflow_report(run["kernel"]) if "cashflows" in asked else None
         return PricingResult(
             instrument_pv=instrument_pv,
             leg_pv=leg_pv,
-            cashflows=cashflows,
-            extras=values,
+            cashflows=self._report(asked, kernel),
+            extras=dict(sorted(values.items())) if len(values) > 1 else values,
             gradient_backend=gradient.backend if gradient else None,
             gradient_method=gradient.method if gradient else None,
         )
 
-    def _cashflow_report(self, kr: KernelResult) -> CashflowReport:
-        """Keep edits to a report local to the pricing call."""
-        ki = self.inputs
-        if kr.df is None:
-            # Compatibility fallback for an engine that has not supplied payment DFs.
-            cash = ki.notional * kr.rate * ki.period_frac
-            with np.errstate(divide="ignore", invalid="ignore"):
-                df = np.where(cash * ki.sign != 0.0, kr.flow_pv / (cash * ki.sign), np.nan)
-        else:
-            df = kr.df
-        # Kernel arrays belong to this call. Copy only the columns shared across markets.
-        return CashflowReport(
-            pay_dates=ki.pay_dates.copy(),
-            leg=self._flow_legs.copy(),
-            notional=ki.notional.copy(),
-            rate=kr.rate,
-            period_frac=ki.period_frac.copy(),
-            df=df,
-            sign=ki.sign.copy(),
-            flow_pv=kr.flow_pv,
-            is_principal=ki.is_principal.copy(),
-        )
+    def _report(self, asked: frozenset[str], kernel: KernelResult) -> CashflowReport | None:
+        """Build flow ownership and the report only when requested."""
+        if "cashflows" in asked:
+            return CashflowReport.from_kernel(self.inputs, kernel, self._flow_legs)
+        return None
 
     def pillar_gradient(self, market: MarketContext, *, backend: Backend | None = None) -> PillarGradient:
         """Total projection and funding risk from the selected gradient engine."""
@@ -291,95 +248,34 @@ def _pillar(result: GradientResult) -> PillarGradient:
     )
 
 
-_ADJOINT_MEASURES = CURVE_MEASURES | {"index_ladder", "funding_ladder"}
+register_curve_measures(PricingProgram, lambda program: program.inputs)
 
 
-def _adjoint(program: PricingProgram, market, context: MeasureContext):
-    """The gradient result, run once per ``price`` call."""
-    cache = context.cache
-    if "adjoint" not in cache:
-        cache["adjoint"] = program.gradient(market)
-    return cache["adjoint"]
-
-
-def _gradient(program: PricingProgram, market, context: MeasureContext) -> PillarGradient:
-    """The total pillar gradient from the shared adjoint pass, also published as the call's base gradient."""
-    cache = context.cache
-    if "pillar_gradient" not in cache:
-        result = _adjoint(program, market, context)
-        cache["pillar_gradient"] = _pillar(result)
-    return cache["pillar_gradient"]
-
-
-def _ladder(program: PricingProgram, market, context: MeasureContext, attribute: str):
+def _leg_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext, *, funding: bool):
+    """Label role-specific gradients using the requested pricing engine's PV."""
     from quant_toolkit.finance.pricing.risk.pillar import PillarRisk
 
-    result = _adjoint(program, market, context)
-    kernel = context.cache.get("kernel", result.primal)
-    pillar = PillarRisk.from_layout(result.layout, getattr(result, attribute), kernel.instrument_pv)
-    return context.ladder(market, pillar)
-
-
-@measure(PricingProgram, "dv01")
-def _dv01(program, market, context):
-    """PV change for +1bp on every zero pillar of one curve; see :func:`dv01_from`."""
-    return dv01_from(_gradient(program, market, context), program.inputs, market, context)
-
-
-@measure(PricingProgram, "zero_ladder")
-def _zero_ladder(program, market, context):
-    """Total ``d PV / d z`` per instrument (projection + discounting)."""
-    return _ladder(program, market, context, "instrument_total_gradient")
+    if "adjoint" not in context.cache:
+        context.cache["adjoint"] = program.gradient(market)
+    gradient = context.cache["adjoint"]
+    values = gradient.instrument_funding_gradient if funding else gradient.instrument_index_gradient
+    kernel = context.cache.get("kernel", gradient.primal)
+    return context.ladder(market, PillarRisk.from_layout(gradient.layout, values, kernel.instrument_pv))
 
 
 @measure(PricingProgram, "index_ladder")
-def _index_ladder(program, market, context):
-    """``d PV / d z`` through projection only."""
-    return _ladder(program, market, context, "instrument_index_gradient")
+def _index_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext):
+    """Curve sensitivity through projection only."""
+    return _leg_ladder(program, market, context, funding=False)
 
 
 @measure(PricingProgram, "funding_ladder")
-def _funding_ladder(program, market, context):
-    """``d PV / d z`` through discounting only."""
-    return _ladder(program, market, context, "instrument_funding_gradient")
-
-
-@measure(PricingProgram, "gamma_1bp")
-def _gamma_1bp(program, market, context):
-    """Change in ``dv01`` for a +1bp parallel move of the same curve; see :func:`gamma_1bp_from`."""
-    _gradient(program, market, context)
-    return gamma_1bp_from(program, program.inputs, market, context)
-
-
-@measure(PricingProgram, "gamma_ladder")
-def _gamma_ladder(program, market, context):
-    """Per-pillar change in 01 for that move; see :func:`gamma_ladder_from`."""
-    _gradient(program, market, context)
-    return gamma_ladder_from(program, program.inputs, market, context)
+def _funding_ladder(program: PricingProgram, market: MarketContext, context: MeasureContext):
+    """Curve sensitivity through discounting only."""
+    return _leg_ladder(program, market, context, funding=True)
 
 
 @measure(PricingProgram, "par_spread")
-def _par_spread(program: PricingProgram, market, context: MeasureContext) -> np.ndarray:
-    """Solve PV + (par - spread) * signed annuity = 0 on each quoted basis leg.
-
-    Other instruments and legs with no remaining spread exposure return NaN.
-    """
-    ki = program.inputs
-    out = np.full(ki.n_instruments, np.nan)
-    if not program.spread_legs:
-        return out
-    kr = context.cache["kernel"]
-    if kr.df is None:
-        raise NotImplementedError("par_spread needs payment discount factors from the engine")
-    legs = np.asarray(program.spread_legs)
-    rows = ki.leg_instrument[legs]
-    weights = ki.sign * ki.notional * ki.period_frac * kr.df
-    weights[ki.is_principal] = 0.0
-    annuity = np.add.reduceat(weights, ki.leg_offsets)[legs]
-    live = annuity != 0.0
-    spread = ki.spread[ki.leg_offsets[legs]]
-    out[rows[live]] = spread[live] - kr.instrument_pv[rows[live]] / annuity[live]
-    return out
-
-
-__all__ = ["PricingProgram"]
+def _par_spread(program: PricingProgram, market: MarketContext, context: MeasureContext) -> np.ndarray:
+    """Annual decimal spread that gives zero PV on the quoted basis leg."""
+    return legs.par_spread(program.inputs, program.spread_legs, context.cache["kernel"])

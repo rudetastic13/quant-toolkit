@@ -1,17 +1,17 @@
-"""Pricing results — plain, immutable value objects (no curve, no mutable cache).
+"""Product pricing results, named measures and cashflow reports."""
 
-Deliberately simple: PV per instrument, PV per leg, and an optional cashflow table.
-Sensitivities (DV01 / key-rate) are a *separate* layer that bump-reprices the compiled
-portfolio — they are not methods here and not cached on any instrument.
-"""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping
 
 import numpy as np
 
 from quant_toolkit.finance.pricing.types import Backend
+
+if TYPE_CHECKING:
+    from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs, KernelResult
 
 FloatArray = np.ndarray
 
@@ -73,27 +73,64 @@ def measures_dict(result: Any, fields: Mapping[str, str], names: Any = None) -> 
     return {name: read_measure(result, fields, name) for name in names}
 
 
+class MeasureResult:
+    """Shared request lookup for product results with their own field mappings."""
+
+    fields: ClassVar[dict[str, str]]
+
+    def get(self, measure: str) -> Any:
+        """Return a measure by request name, or None if unavailable."""
+        return read_measure(self, self.fields, measure)
+
+    def as_dict(self, measures: Iterable[str] | None = None) -> dict[str, Any]:
+        """Return measures in request order, defaulting to all fields and computed extras."""
+        return measures_dict(self, self.fields, measures)
+
+
 @dataclass
 class CashflowReport:
     """Per-flow detail for inspection/reporting (all arrays aligned, length F)."""
 
-    pay_dates: np.ndarray      # datetime64[D]
-    leg: np.ndarray            # leg index per flow
+    pay_dates: np.ndarray  # datetime64[D]
+    leg: np.ndarray  # leg index per flow
     notional: FloatArray
     rate: FloatArray
     period_frac: FloatArray
     df: FloatArray
     sign: FloatArray
     flow_pv: FloatArray
-    is_principal: np.ndarray | None = None   # bool: a principal payment rather than a coupon
+    is_principal: np.ndarray | None = None  # bool: a principal payment rather than a coupon
+
+    @classmethod
+    def from_kernel(cls, inputs: KernelInputs, kernel: KernelResult, flow_legs: np.ndarray) -> CashflowReport:
+        """Build a report with one row per flow, copying columns shared across scenarios.
+
+        Older engines can omit payment discount factors. Recover them from signed
+        cash and PV where the cash is nonzero, leaving an undefined factor as NaN.
+        """
+        df = kernel.df
+        if df is None:
+            cash = inputs.notional * kernel.rate * inputs.period_frac * inputs.sign
+            df = np.divide(kernel.flow_pv, cash, out=np.full(cash.shape, np.nan), where=cash != 0.0)
+        return cls(
+            pay_dates=inputs.pay_dates.copy(),
+            leg=flow_legs.copy(),
+            notional=inputs.notional.copy(),
+            rate=kernel.rate,
+            period_frac=inputs.period_frac.copy(),
+            df=df,
+            sign=inputs.sign.copy(),
+            flow_pv=kernel.flow_pv,
+            is_principal=inputs.is_principal.copy(),
+        )
 
 
 @dataclass
-class PricingResult:
+class PricingResult(MeasureResult):
     """PV per instrument + per leg, with optional cashflow detail."""
 
-    instrument_pv: FloatArray          # (n_instruments,)
-    leg_pv: FloatArray                 # (n_legs,)
+    instrument_pv: FloatArray  # (n_instruments,)
+    leg_pv: FloatArray  # (n_legs,)
     cashflows: CashflowReport | None = None
     extras: dict[str, Any] = field(default_factory=dict)  # on-demand measures, by request name
 
@@ -101,14 +138,6 @@ class PricingResult:
     gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {"pv": "instrument_pv", "leg_pvs": "leg_pv", "cashflows": "cashflows"}
-
-    def get(self, measure: str):
-        """Measure by request name; ``None`` if a leg product does not answer it or it was not requested."""
-        return read_measure(self, self.fields, measure)
-
-    def as_dict(self, measures=None) -> dict[str, Any]:
-        """``{request name: value}``; see :func:`measures_dict`."""
-        return measures_dict(self, self.fields, measures)
 
     @property
     def value(self) -> FloatArray:
@@ -121,6 +150,3 @@ class PricingResult:
         if self.instrument_pv.shape[0] != 1:
             raise ValueError(f"pv is ambiguous for {self.instrument_pv.shape[0]} instruments; index instrument_pv")
         return float(self.instrument_pv[0])
-
-
-__all__ = ["CashflowReport", "PricingResult"]

@@ -70,3 +70,25 @@ def par_coupon(pv: FloatArray, fixed_coupons: FixedCoupons) -> FloatArray:
     """Flat decimal coupon giving zero PV, or NaN where there is no coupon exposure."""
     signed = fixed_coupons.signed_annuity
     return np.divide(fixed_coupons.coupon_pv - pv, signed, out=np.full(signed.shape, np.nan), where=signed != 0)
+
+
+def par_spread(inputs: KernelInputs, spread_legs: tuple[int, ...], kernel: KernelResult) -> FloatArray:
+    """Solve PV + (par - spread) * signed annuity = 0 for each quoted basis leg.
+
+    Exclude principal payments. Positions without a quoted leg or remaining
+    spread exposure return NaN.
+    """
+    out = np.full(inputs.n_instruments, np.nan)
+    if not spread_legs:
+        return out
+    if kernel.df is None:
+        raise NotImplementedError("par_spread needs payment discount factors from the engine")
+    quoted = np.asarray(spread_legs)
+    rows = inputs.leg_instrument[quoted]
+    weights = inputs.sign * inputs.notional * inputs.period_frac * kernel.df
+    weights[inputs.is_principal] = 0.0
+    annuity = np.add.reduceat(weights, inputs.leg_offsets)[quoted]
+    live = annuity != 0.0
+    spread = inputs.spread[inputs.leg_offsets[quoted]]
+    out[rows[live]] = spread[live] - kernel.instrument_pv[rows[live]] / annuity[live]
+    return out
