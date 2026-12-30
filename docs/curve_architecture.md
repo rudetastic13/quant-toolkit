@@ -75,11 +75,19 @@ origin, key and fixing history.
 `YieldCurve` under that key), `market[key]` is the registered `YieldCurve` and
 `market[key].zero_curve` the mathematical curve under it. A market registers every key its trades name;
 discounting at SOFR is `market["USD.STDCSA"] = sofr`, a discount view over the same underlying curve.
-Scenarios are frozen copies: `with_curve(key, curve)` moves a curve wherever it appears (every
-key holding it and every composite built on it), `bump(key, amount)` shifts the parameters a key
-owns, and `leaf_owner()` / `owned(key)` report ownership by shortest path (a registered atom
-belongs to its own key; at equal depth a projection key beats a discount key). It does not
-calculate rates.
+
+[Ownership](../packages/finance/src/quant_toolkit/finance/markets/ownership.py) is resolved
+across currencies. A registered atom belongs to its own key. Otherwise the shortest
+path wins, with projection keys taking priority over discount keys at equal depth.
+`leaf_owner()` returns a copy of the identity map. `owned(key)` returns distinct atoms
+in parameter order. During assembly these reflect the current groups. After `freeze()`
+the market resolves ownership once on first use.
+
+[Scenarios](../packages/finance/src/quant_toolkit/finance/markets/scenarios.py) return
+frozen copies. Moving an owner with `with_curve` moves its aliases and all dependent
+composites. Rebinding an alias changes only that key. `bump` and `with_params` update
+all the key's atoms in one traversal, preserving shared composite identities. Each
+scenario resolves ownership against its own curve objects.
 
 `RateGenerator` gives financial meaning to discount-factor ratios. It generates simple
 index rates (including historical-fixing overlays), continuous interval forwards,

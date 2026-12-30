@@ -14,14 +14,8 @@ from quant_toolkit.finance.pricing.engines import GradientResult, select_backend
 from quant_toolkit.finance.instruments.resolver import funding_curve_name
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.pricers.legs import leg_spec
-from quant_toolkit.finance.pricing.pricers.protocol import (
-    CURVE_MEASURES,
-    PillarGradient,
-    declare_measures,
-    on_demand,
-    register_curve_measures,
-    resolve_requests,
-)
+from quant_toolkit.finance.pricing.graphs.products import ADJOINT_FUTURES_GRAPH, FUTURES_GRAPH, price_product
+from quant_toolkit.finance.pricing.pricers.protocol import PillarGradient, declare_measures
 from quant_toolkit.finance.pricing.results import MeasureResult
 from quant_toolkit.finance.pricing.kernels import compile_portfolio
 from quant_toolkit.finance.pricing.types import Backend
@@ -77,7 +71,7 @@ class FuturesProgram:
     lowered by the same ``leg_spec`` as every other leg.
     """
 
-    measures = declare_measures(FuturesPricingResult.fields)
+    measures = declare_measures(ADJOINT_FUTURES_GRAPH.measures)
 
     def __init__(self, futures: list[SofrFuture], backend: Backend, *, gradient_backend: Backend | None = None):
         if not futures:
@@ -100,17 +94,10 @@ class FuturesProgram:
 
     def price(self, market, requests: Sequence[str] | None = None, **settings) -> FuturesPricingResult:
         """Price the strip. One price basis point is 0.01 price points."""
-        asked = resolve_requests(requests, self.measures, FuturesPricingResult.fields)
-        gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
-        raw = self.program.pricing_kernel(market, gradient)
-        result = self._prices(raw.rate, gradient)
-        cache = self.program.measure_cache(asked, settings, gradient)
-        if gradient is not None:
-            cache["pillar_gradient"] = self._pillar(gradient, result.value)
-        result.extras.update(on_demand(self, market, asked, cache, settings))
-        return result
+        return price_product(self, market, requests, settings, FUTURES_GRAPH, ADJOINT_FUTURES_GRAPH)
 
-    def _prices(self, forward: np.ndarray, gradient: GradientResult | None = None) -> FuturesPricingResult:
+    def prices(self, forward: np.ndarray, gradient: GradientResult | None = None) -> FuturesPricingResult:
+        """Apply quoted convexity and mark to the contract's entry price."""
         rate = forward + self._convexity
         price = 100.0 * (1.0 - rate)
         pnl = (price - self._entry) / 0.01 * self._point_value * self._contracts
@@ -126,7 +113,10 @@ class FuturesProgram:
 
     def risk(self, market, curve: str | None = None) -> FuturesRiskResult:
         """Rate, price and P&L gradients over one curve block or the entire layout."""
-        return self.risk_from_gradient(self.program.gradient(market), curve)
+        run = ADJOINT_FUTURES_GRAPH.run(self, market)
+        if curve is None:
+            return run["futures_risk"]
+        return self.risk_from_gradient(run["adjoint"], curve)
 
     def risk_from_gradient(self, adjoint: GradientResult, curve: str | None = None) -> FuturesRiskResult:
         """Recover rate sensitivity from the live, unit-notional projection rows."""
@@ -139,18 +129,9 @@ class FuturesProgram:
         pnl_grad = price_grad / 0.01 * self._point_value[:, None] * self._contracts[:, None]
         return FuturesRiskResult(rate_grad, price_grad, pnl_grad, adjoint.backend, adjoint.method)
 
-    def _pillar(self, gradient: GradientResult, value: np.ndarray) -> PillarGradient:
-        risk = self.risk_from_gradient(gradient)
-        return PillarGradient(gradient.layout, risk.pnl_gradient, value, gradient.backend, gradient.method)
-
     def pillar_gradient(self, market, *, backend: Backend | None = None) -> PillarGradient:
         """Margined P&L gradient over every curve parameter (no discounting)."""
-        gradient = self.program.gradient(market, backend=backend)
-        raw = self.program.pricing_kernel(market, gradient)
-        return self._pillar(gradient, self._prices(raw.rate).value)
-
-
-register_curve_measures(FuturesProgram, lambda product: product.program.inputs)
+        return ADJOINT_FUTURES_GRAPH.run(self, market, gradient_backend=backend)["pillar_gradient"]
 
 
 @register_with(pricer_registry, SofrFuture, overwrite=True)

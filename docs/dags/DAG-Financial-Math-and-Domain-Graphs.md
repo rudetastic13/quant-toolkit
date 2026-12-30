@@ -115,7 +115,24 @@ assert run.pending("pv01") == ("pv01",)
 second = run.get("pv01")
 ```
 
-The same run shares the kernel result and coupon aggregate. Each `price` call gets fresh market results. PV-only calls use the two calculator functions directly. For a combined Numba risk request, the adjoint graph takes PV from the gradient pass. An explicit NumPy price keeps its own forward pass.
+The same run shares the kernel result and coupon aggregate. Each `price` call gets fresh market results. For a combined Numba risk request, the adjoint graph takes PV from the gradient pass. An explicit NumPy price keeps its own forward pass.
+
+Use the adjoint graph to inspect how a risk request extends that calculation.
+
+```python
+from quant_toolkit.finance.pricing.graphs import ADJOINT_LEG_GRAPH
+
+run = ADJOINT_LEG_GRAPH.run(program, market, profile=True)
+first = run.get("dv01", "zero_ladder")
+gamma = run.get("gamma_1bp", "gamma_ladder")
+passes = [(event.run_id, event.key) for event in run.events if event.key == "adjoint"]
+```
+
+For one reporting curve and a native gradient, `passes` contains the base valuation
+and two market forks. The two gamma measures share one central difference.
+Futures and swaptions use the same curve calculations with their own value and
+gradient formulas. Changing the reporting template with `run.fork({"settings":
+{"template": template}})` reuses the base gradient.
 
 A fork with a new market reuses the coupon geometry and recomputes the kernel. Treat shared values as immutable. The market is still a single input, so a change to an unrelated curve also triggers repricing.
 

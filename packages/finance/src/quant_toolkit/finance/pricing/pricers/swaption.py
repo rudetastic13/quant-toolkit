@@ -16,14 +16,8 @@ from quant_toolkit.finance.pricing.kernels.inputs import KernelResult
 from quant_toolkit.finance.pricing.engines import GradientResult, kernel, select_backend
 from quant_toolkit.finance.pricing.engines.numpy.option import OptionGreeks
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
-from quant_toolkit.finance.pricing.pricers.protocol import (
-    CURVE_MEASURES,
-    PillarGradient,
-    declare_measures,
-    on_demand,
-    register_curve_measures,
-    resolve_requests,
-)
+from quant_toolkit.finance.pricing.graphs.products import ADJOINT_SWAPTION_GRAPH, SWAPTION_GRAPH, price_product
+from quant_toolkit.finance.pricing.pricers.protocol import PillarGradient, declare_measures
 from quant_toolkit.finance.pricing.results import MeasureResult
 from quant_toolkit.finance.pricing.types import KERNEL_BACHELIER, KERNEL_BLACK, Backend
 
@@ -99,7 +93,7 @@ class _OptionBatch(NamedTuple):
 class SwaptionProgram:
     """Compiled underlying swaps, repriced without rebuilding option geometry."""
 
-    measures = declare_measures(SwaptionPricingResult.fields)
+    measures = declare_measures(ADJOINT_SWAPTION_GRAPH.measures)
 
     def __init__(self, swaptions: list[Swaption], backend: Backend, *, gradient_backend: Backend | None = None):
         if not swaptions:
@@ -136,7 +130,7 @@ class SwaptionProgram:
                 if selected.size:
                     self._exercise_rows.append((name, is_call, selected))
 
-    def _evaluate(self, market: MarketContext, raw: KernelResult) -> _OptionBatch:
+    def evaluate(self, market: MarketContext, raw: KernelResult) -> _OptionBatch:
         """Price the unit options using current forwards, expiries and volatility quotes."""
         if market.vols is None:
             raise ValueError("swaption pricing requires MarketContext.vols")
@@ -180,29 +174,23 @@ class SwaptionProgram:
         that sticky-strike delta, so they are gamma at fixed vol; ``gamma`` is a different thing,
         the option's gamma to the forward.
         """
-        asked = resolve_requests(requests, self.measures, SwaptionPricingResult.fields)
-        gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
-        raw = self.program.pricing_kernel(market, gradient)
-        batch = self._evaluate(market, raw)
+        return price_product(self, market, requests, settings, SWAPTION_GRAPH, ADJOINT_SWAPTION_GRAPH)
+
+    def prices(self, batch: _OptionBatch, gradient: GradientResult | None) -> SwaptionPricingResult:
+        """Scale unit option values and Greeks by signed annuity."""
         scale = self.position * batch.annuity
         monetary = OptionGreeks(**{name: scale * getattr(batch.unit, name) for name in _GREEKS})
-        cache = self.program.measure_cache(asked, settings, gradient)
-        if gradient is not None:
-            cache["pillar_gradient"] = self._pillar(
-                market, gradient, monetary.value, batch.unit if raw is gradient.primal else None
-            )
         return SwaptionPricingResult(
             pv=monetary.value,
             forward=batch.forward,
             annuity=batch.annuity,
             volatility=batch.volatility,
             greeks=monetary,
-            extras=on_demand(self, market, asked, cache, settings),
             gradient_backend=gradient.backend if gradient else None,
             gradient_method=gradient.method if gradient else None,
         )
 
-    def _curve_gradient(self, adjoint: GradientResult, unit: OptionGreeks, curve: str | None = None) -> np.ndarray:
+    def curve_gradient(self, adjoint: GradientResult, unit: OptionGreeks, curve: str | None = None) -> np.ndarray:
         """Chain sticky-strike option delta through the forward and annuity."""
         if curve is None:
             flow_gradient = adjoint.cashflow_index_gradient + adjoint.cashflow_funding_gradient
@@ -225,9 +213,10 @@ class SwaptionProgram:
 
     def risk(self, market, curve: str | None = None, *, bp: float = 1e-4) -> SwaptionRiskResult:
         """Sticky-strike curve risk and monetary vega spread onto the cube parameters."""
-        adjoint = self.program.gradient(market)
-        batch = self._evaluate(market, adjoint.primal)
-        curve_gradient = self._curve_gradient(adjoint, batch.unit, curve)
+        run = ADJOINT_SWAPTION_GRAPH.run(self, market)
+        batch = run["risk_batch"]
+        adjoint = run["adjoint"]
+        curve_gradient = self.curve_gradient(adjoint, batch.unit, curve)
         vega = self.position * batch.annuity * batch.unit.vega
         vol_gradient = {}
         for name, rows in self._vol_rows.items():
@@ -245,25 +234,9 @@ class SwaptionProgram:
             gradient_method=adjoint.method,
         )
 
-    def _pillar(
-        self, market, gradient: GradientResult, value: np.ndarray, unit: OptionGreeks | None = None
-    ) -> PillarGradient:
-        if unit is None:
-            unit = self._evaluate(market, gradient.primal).unit
-        return PillarGradient(
-            gradient.layout, self._curve_gradient(gradient, unit), value, gradient.backend, gradient.method
-        )
-
     def pillar_gradient(self, market, *, backend: Backend | None = None) -> PillarGradient:
         """Curve delta at sticky strike over every curve parameter."""
-        gradient = self.program.gradient(market, backend=backend)
-        raw = self.program.pricing_kernel(market, gradient)
-        batch = self._evaluate(market, raw)
-        value = self.position * batch.annuity * batch.unit.value
-        return self._pillar(market, gradient, value, batch.unit if raw is gradient.primal else None)
-
-
-register_curve_measures(SwaptionProgram, lambda product: product.program.inputs)
+        return ADJOINT_SWAPTION_GRAPH.run(self, market, gradient_backend=backend)["pillar_gradient"]
 
 
 @register_with(pricer_registry, Swaption, overwrite=True)

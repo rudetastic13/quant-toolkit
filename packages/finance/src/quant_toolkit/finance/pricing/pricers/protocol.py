@@ -21,8 +21,8 @@ What a program pins down
   products, ``FuturesPricingResult``, ``SwaptionPricingResult``).  Results differ per product on
   purpose, but each exposes ``value``, the one number per position that risk differentiates.
   ``requests`` names the measures wanted; ``None`` is the base set (the result's own fields).
-  On-demand measures (risk ladders, registered in ``measure_registry``) share a gradient and are
-  computed only when named.  Keyword ``settings`` steer the measures that need a choice
+  Graph measures share their dependencies within a run and compute only when requested.
+  Keyword ``settings`` steer the measures that need a choice
   (``curve="USD.STDCSA"`` for ``dv01``); an unknown setting is a ``TypeError``.  ``template=`` (a
   ``RiskTemplate``, bound or not) re-expresses the risk measures as risk to the template's quotes:
   the ladders come back as ``QuoteRisk`` (unexplained pillar risk included) and ``dv01`` as the sum
@@ -46,28 +46,15 @@ class to its pricer class, and ``compile_instruments`` (in ``instruments.priceab
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Protocol, Sequence, TypeVar, runtime_checkable
+from typing import Any, Iterable, Protocol, Sequence, TypeVar, runtime_checkable
 
 import numpy as np
 
-from quant_toolkit.common.registry import Registry
-from quant_toolkit.finance.pricing.kernels.inputs import KernelInputs
-from quant_toolkit.finance.pricing.pricers.curve_measures import (
-    dv01_from,
-    gamma_1bp_from,
-    gamma_ladder_from,
-    parallel_gamma as parallel_gamma,
-    pillar_measure,
-    position_curves as position_curves,
-)
 from quant_toolkit.finance.pricing.types import Backend
 
 InstrumentT_contra = TypeVar("InstrumentT_contra", contravariant=True)
 ProgramT_co = TypeVar("ProgramT_co", covariant=True)
 ResultT_co = TypeVar("ResultT_co", covariant=True)
-
-
-CURVE_MEASURES = frozenset({"zero_ladder", "dv01", "gamma_1bp", "gamma_ladder"})
 
 
 @dataclass(frozen=True)
@@ -110,116 +97,8 @@ def known_measures() -> frozenset[str]:
 KNOWN_SETTINGS = frozenset({"curve", "template", "gamma_step", "rebind_template"})
 
 
-@dataclass
-class MeasureContext:
-    """What one ``price`` call hands each on-demand measure.
-
-    Parameters
-    ----------
-    cache : dict
-        Private to the call, so measures sharing an adjoint pass run it once.
-    settings : dict
-        The caller's keyword settings (``curve`` ...); a measure reads the ones it understands.
-    """
-
-    cache: dict
-    settings: dict
-
-    def bound_template(self, market: Any) -> Any:
-        """``settings["template"]`` bound to ``market`` (once per call), or ``None`` without one.
-
-        A ``RiskTemplate`` is bound here; a ``BoundRiskTemplate`` is used as is when it matches
-        ``market`` and rebound from its template when the market's curves have moved.
-        """
-        template = self.settings.get("template")
-        if template is None:
-            return None
-        if "bound_template" not in self.cache:
-            backend = self.cache.get("gradient_backend")
-            bound = template if hasattr(template, "quote_risk") else template.bind(market, backend=backend)
-            if not bound.matches(market):
-                bound = bound.template.bind(market, backend=backend)
-            self.cache["bound_template"] = bound
-        return self.cache["bound_template"]
-
-    def gradient(self, program: Any, market: Any) -> PillarGradient:
-        """``program.pillar_gradient(market)``, run once per call and shared by every measure that reads it."""
-        if "pillar_gradient" not in self.cache:
-            self.cache["pillar_gradient"] = program.pillar_gradient(market)
-        return self.cache["pillar_gradient"]
-
-    def ladder(self, market: Any, pillar: Any) -> Any:
-        """``pillar`` (a ``PillarRisk``) as is, or as ``QuoteRisk`` when a template is set."""
-        bound = self.bound_template(market)
-        return pillar if bound is None else bound.quote_risk(pillar)
-
-
-# (program class, measure name) -> fn(program, market, context) for measures computed only on request.
-measure_registry: Registry[Callable[[Any, Any, MeasureContext], Any]] = Registry("PricingMeasures")
-
-
-def measure(program_cls: type, name: str) -> Callable:
-    """Register an on-demand measure for ``program_cls`` and add ``name`` to its ``measures``."""
-
-    def decorator(fn: Callable[[Any, Any, MeasureContext], Any]) -> Callable[[Any, Any, MeasureContext], Any]:
-        measure_registry.register((program_cls, name), fn)
-        program_cls.measures = program_cls.measures | declare_measures([name])
-        return fn
-
-    return decorator
-
-
-def register_curve_measures(program_cls: type, inputs: Callable[[Any], KernelInputs]) -> None:
-    """Register shared risk measures using the product's underlying cashflow inputs."""
-    measure(program_cls, "zero_ladder")(pillar_measure)
-
-    @measure(program_cls, "dv01")
-    def dv01(program, market, context):
-        return dv01_from(context.gradient(program, market), inputs(program), market, context)
-
-    @measure(program_cls, "gamma_1bp")
-    def gamma_1bp(program, market, context):
-        return gamma_1bp_from(program, inputs(program), market, context)
-
-    @measure(program_cls, "gamma_ladder")
-    def gamma_ladder(program, market, context):
-        return gamma_ladder_from(program, inputs(program), market, context)
-
-
-def on_demand(
-    program: Any, market: Any, asked: Iterable[str], cache: dict | None = None, settings: dict | None = None
-) -> dict[str, Any]:
-    """Evaluate the registered on-demand measures among ``asked``, keyed by request name.
-
-    Parameters
-    ----------
-    program, market
-    asked : iterable of str
-    cache : dict, optional
-        Seeds the per-call cache with what the pricing pass already produced.
-    settings : dict, optional
-        The caller's keyword settings.
-
-    Raises
-    ------
-    TypeError
-        If a setting is not one of ``KNOWN_SETTINGS``.
-    """
-    settings = dict(settings or {})
-    unknown = settings.keys() - KNOWN_SETTINGS
-    if unknown:
-        raise TypeError(f"unknown pricing setting(s) {sorted(unknown)}; known: {', '.join(sorted(KNOWN_SETTINGS))}")
-    context = MeasureContext({} if cache is None else cache, settings)
-    out: dict[str, Any] = {}
-    for name in sorted(asked):
-        fn = measure_registry.get((type(program), name))
-        if fn is not None:
-            out[name] = fn(program, market, context)
-    return out
-
-
 def resolve_requests(
-    requests: Iterable[str] | None, measures: frozenset[str], default: Iterable[str]
+    requests: Iterable[str] | None, measures: frozenset[str], default: Iterable[str], settings: dict | None = None
 ) -> frozenset[str]:
     """The requested measures this program answers.
 
@@ -230,7 +109,9 @@ def resolve_requests(
     measures : frozenset of str
         What the program answers.
     default : iterable of str
-        The base set: what comes out of the pricing pass itself.
+        The fields returned by default.
+    settings : dict, optional
+        Optional risk settings for the graph.
 
     Returns
     -------
@@ -241,7 +122,13 @@ def resolve_requests(
     ------
     ValueError
         If a request is a name no program answers.
+    TypeError
+        If the request uses an unknown pricing setting.
     """
+    if settings and (unknown_settings := settings.keys() - KNOWN_SETTINGS):
+        raise TypeError(
+            f"unknown pricing setting(s) {sorted(unknown_settings)}; known: {', '.join(sorted(KNOWN_SETTINGS))}"
+        )
     if requests is None:
         return frozenset(default)
     asked = frozenset((requests,) if isinstance(requests, str) else requests)
