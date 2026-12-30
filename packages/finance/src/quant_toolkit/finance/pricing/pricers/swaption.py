@@ -1,16 +1,18 @@
 """European Black/Bachelier swaption pricer with analytic option and curve greeks."""
+
 from __future__ import annotations
 
-import dataclasses
-from dataclasses import dataclass, field
-from typing import Any, ClassVar, Sequence
+from dataclasses import dataclass, field, fields
+from typing import Any, ClassVar, NamedTuple, Sequence
 
 import numpy as np
 
 from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.instruments.priceable import compile_instruments, pricer_registry
 from quant_toolkit.finance.products import Swaption
-from quant_toolkit.finance.markets.vols import VolUnits
+from quant_toolkit.finance.markets.context import MarketContext
+from quant_toolkit.finance.markets.vols import ModelVolCube, VolUnits
+from quant_toolkit.finance.pricing.kernels.inputs import KernelResult
 from quant_toolkit.finance.pricing.engines import GradientResult, kernel, select_backend
 from quant_toolkit.finance.pricing.engines.numpy.option import OptionGreeks
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
@@ -18,16 +20,14 @@ from quant_toolkit.finance.pricing.pricers.protocol import (
     CURVE_MEASURES,
     PillarGradient,
     declare_measures,
-    dv01_from,
-    gamma_1bp_from,
-    gamma_ladder_from,
-    measure,
     on_demand,
-    pillar_measure,
+    register_curve_measures,
     resolve_requests,
 )
-from quant_toolkit.finance.pricing.results import measures_dict, read_measure
+from quant_toolkit.finance.pricing.results import MeasureResult
 from quant_toolkit.finance.pricing.types import KERNEL_BACHELIER, KERNEL_BLACK, Backend
+
+_GREEKS = tuple(item.name for item in fields(OptionGreeks))
 
 # The option model follows the cube: its quoting convention names the kernel in ``kernel_registry``.
 OPTION_KERNEL = {
@@ -37,7 +37,7 @@ OPTION_KERNEL = {
 
 
 @dataclass(frozen=True)
-class SwaptionPricingResult:
+class SwaptionPricingResult(MeasureResult):
     """Reprice output; ``greeks`` are monetary — every unit (per-annuity) greek scaled by ``annuity``
     and by the option's ``position`` (so a sold option has negative PV and vega)."""
 
@@ -52,18 +52,17 @@ class SwaptionPricingResult:
     gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {
-        "pv": "pv", "forward": "forward", "annuity": "annuity", "volatility": "volatility", "greeks": "greeks",
-        "delta": "greeks.delta", "gamma": "greeks.gamma", "vega": "greeks.vega",
-        "vanna": "greeks.vanna", "volga": "greeks.volga",
+        "pv": "pv",
+        "forward": "forward",
+        "annuity": "annuity",
+        "volatility": "volatility",
+        "greeks": "greeks",
+        "delta": "greeks.delta",
+        "gamma": "greeks.gamma",
+        "vega": "greeks.vega",
+        "vanna": "greeks.vanna",
+        "volga": "greeks.volga",
     }
-
-    def get(self, measure: str):
-        """Measure by request name; ``None`` if a swaption does not answer it."""
-        return read_measure(self, self.fields, measure)
-
-    def as_dict(self, measures=None) -> dict[str, Any]:
-        """``{request name: value}``; see :func:`measures_dict`."""
-        return measures_dict(self, self.fields, measures)
 
     @property
     def value(self) -> np.ndarray:
@@ -86,6 +85,17 @@ class SwaptionRiskResult:
     gradient_method: str | None = None
 
 
+class _OptionBatch(NamedTuple):
+    """One market evaluation, with Greeks per unit of annuity."""
+
+    forward: np.ndarray
+    annuity: np.ndarray
+    expiry: np.ndarray
+    volatility: np.ndarray
+    unit: OptionGreeks
+    cubes: dict[str, ModelVolCube]
+
+
 class SwaptionProgram:
     """Compiled underlying swaps, repriced without rebuilding option geometry."""
 
@@ -100,10 +110,10 @@ class SwaptionProgram:
             unit_swaps, backend=backend, gradient_backend=gradient_backend
         )
         # Each fixed-float swap compiles its receive leg first.
-        self._payer = np.array([option.payer for option in swaptions])
+        payer = np.array([option.payer for option in swaptions])
         first = 2 * np.arange(len(swaptions))
-        self.fixed_leg = first + self._payer
-        self.float_leg = first + ~self._payer
+        self.fixed_leg = first + payer
+        self.float_leg = first + ~payer
         self.position = np.array([option.position for option in swaptions], dtype=np.float64)
         self._strike = np.array([option.strike for option in swaptions], dtype=np.float64)
         self._expiry = np.array([option.expiry.to_numpy() for option in swaptions], dtype="datetime64[D]")
@@ -113,47 +123,48 @@ class SwaptionProgram:
                 for swap in unit_swaps
             ]
         )
-        names = np.array([option.vol_name or str(option.underlying.rate_index) for option in swaptions])
-        self._vol_groups = {name: names == name for name in dict.fromkeys(names.tolist())}
+        # Membership is contractual. Resolve cubes and their quoting units against each market.
+        groups: dict[str, list[int]] = {}
+        for i, option in enumerate(swaptions):
+            name = option.vol_name or str(option.underlying.rate_index)
+            groups.setdefault(name, []).append(i)
+        self._vol_rows = {name: np.asarray(rows, dtype=np.intp) for name, rows in groups.items()}
+        self._exercise_rows: list[tuple[str, bool, np.ndarray]] = []
+        for name, rows in self._vol_rows.items():
+            for is_call in (False, True):
+                selected = rows[payer[rows] == is_call]
+                if selected.size:
+                    self._exercise_rows.append((name, is_call, selected))
 
-    def _underlying(self, raw):
-        fixed_pv = raw.leg_pv[self.fixed_leg]
-        float_pv = raw.leg_pv[self.float_leg]
-        forward = -float_pv / fixed_pv
-        annuity = np.abs(fixed_pv)
-        return forward, annuity
-
-    def _option_inputs(self, market, forward):
-        """Strike, expiry, tenor and vol per option, plus the ``(name, cube, mask)`` groups the vols came from."""
+    def _evaluate(self, market: MarketContext, raw: KernelResult) -> _OptionBatch:
+        """Price the unit options using current forwards, expiries and volatility quotes."""
         if market.vols is None:
             raise ValueError("swaption pricing requires MarketContext.vols")
+        fixed_pv = raw.leg_pv[self.fixed_leg]
+        forward = -raw.leg_pv[self.float_leg] / fixed_pv
+        annuity = np.abs(fixed_pv)
         days = (self._expiry - np.datetime64(market.origin, "D")).astype(np.int64)
         expiry = np.maximum(days, 0) / 365.0
         vol = np.empty_like(expiry)
-        groups = []
-        for name, mask in self._vol_groups.items():
+        cubes = {}
+        for name, rows in self._vol_rows.items():
             cube = market.vols.resolve(name)
-            vol[mask] = cube.vol(expiry[mask], self._tenor[mask], self._strike[mask], forward[mask])
-            groups.append((name, cube, mask))
-        return self._strike, expiry, self._tenor, vol, groups
+            cubes[name] = cube
+            vol[rows] = cube.vol(expiry[rows], self._tenor[rows], self._strike[rows], forward[rows])
 
-    def _unit_greeks(self, forward, strike, expiry, vol, groups) -> OptionGreeks:
-        """Per-annuity value and greeks, each cube's options through the kernel its units name."""
-        backend = self.program.backend
-        arrays = [np.empty_like(forward) for _ in range(6)]
-        for _name, cube, mask in groups:
-            kernel_id = OPTION_KERNEL[cube.units]
-            for is_call in (False, True):
-                selected = mask & (self._payer == is_call)
-                if not selected.any():
-                    continue
-                greeks = kernel(
-                    (kernel_id, backend),
-                    forward[selected], strike[selected], expiry[selected], vol[selected], is_call=is_call
-                )
-                for target, source in zip(arrays, dataclasses.astuple(greeks)):
-                    target[selected] = source
-        return OptionGreeks(*arrays)
+        arrays = {greek: np.empty_like(forward) for greek in _GREEKS}
+        for name, is_call, rows in self._exercise_rows:
+            greeks = kernel(
+                (OPTION_KERNEL[cubes[name].units], self.program.backend),
+                forward[rows],
+                self._strike[rows],
+                expiry[rows],
+                vol[rows],
+                is_call=is_call,
+            )
+            for greek, target in arrays.items():
+                target[rows] = getattr(greeks, greek)
+        return _OptionBatch(forward, annuity, expiry, vol, OptionGreeks(**arrays), cubes)
 
     @property
     def n_positions(self) -> int:
@@ -172,19 +183,19 @@ class SwaptionProgram:
         asked = resolve_requests(requests, self.measures, SwaptionPricingResult.fields)
         gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
         raw = self.program.pricing_kernel(market, gradient)
-        forward, annuity = self._underlying(raw)
-        strike, expiry, _, vol, groups = self._option_inputs(market, forward)
-        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
-        monetary = OptionGreeks(*(self.position * annuity * value for value in dataclasses.astuple(unit)))
-        cache = {}
+        batch = self._evaluate(market, raw)
+        scale = self.position * batch.annuity
+        monetary = OptionGreeks(**{name: scale * getattr(batch.unit, name) for name in _GREEKS})
+        cache = self.program.measure_cache(asked, settings, gradient)
         if gradient is not None:
-            pillar = self._pillar(market, gradient, monetary.value, unit if raw is gradient.primal else None)
-            cache = {"pillar_gradient": pillar, "gradient_backend": gradient.backend}
+            cache["pillar_gradient"] = self._pillar(
+                market, gradient, monetary.value, batch.unit if raw is gradient.primal else None
+            )
         return SwaptionPricingResult(
             pv=monetary.value,
-            forward=forward,
-            annuity=annuity,
-            volatility=vol,
+            forward=batch.forward,
+            annuity=batch.annuity,
+            volatility=batch.volatility,
             greeks=monetary,
             extras=on_demand(self, market, asked, cache, settings),
             gradient_backend=gradient.backend if gradient else None,
@@ -203,9 +214,9 @@ class SwaptionProgram:
         fixed_pv = adjoint.primal.leg_pv[self.fixed_leg]
         float_pv = adjoint.primal.leg_pv[self.float_leg]
         annuity = np.abs(fixed_pv)
-        d_forward = -(
-            float_gradient * fixed_pv[:, None] - float_pv[:, None] * fixed_gradient
-        ) / (fixed_pv * fixed_pv)[:, None]
+        d_forward = (
+            -(float_gradient * fixed_pv[:, None] - float_pv[:, None] * fixed_gradient) / (fixed_pv * fixed_pv)[:, None]
+        )
         d_annuity = np.sign(fixed_pv)[:, None] * fixed_gradient
 
         return self.position[:, None] * (
@@ -215,15 +226,16 @@ class SwaptionProgram:
     def risk(self, market, curve: str | None = None, *, bp: float = 1e-4) -> SwaptionRiskResult:
         """Sticky-strike curve risk and monetary vega spread onto the cube parameters."""
         adjoint = self.program.gradient(market)
-        forward, annuity = self._underlying(adjoint.primal)
-        strike, expiry, tenor, vol, groups = self._option_inputs(market, forward)
-        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
-        curve_gradient = self._curve_gradient(adjoint, unit, curve)
-        vega = self.position * annuity * unit.vega
+        batch = self._evaluate(market, adjoint.primal)
+        curve_gradient = self._curve_gradient(adjoint, batch.unit, curve)
+        vega = self.position * batch.annuity * batch.unit.vega
         vol_gradient = {}
-        for name, cube, mask in groups:
-            gradient = np.zeros((len(self.swaptions), cube.params.size))
-            gradient[mask] = vega[mask, None] * cube.vol_gradient(expiry[mask], tenor[mask], strike[mask], forward[mask])
+        for name, rows in self._vol_rows.items():
+            cube = batch.cubes[name]
+            gradient = np.zeros((self.n_positions, cube.params.size))
+            gradient[rows] = vega[rows, None] * cube.vol_gradient(
+                batch.expiry[rows], self._tenor[rows], self._strike[rows], batch.forward[rows]
+            )
             vol_gradient[name] = gradient
         return SwaptionRiskResult(
             curve_gradient=curve_gradient,
@@ -237,9 +249,7 @@ class SwaptionProgram:
         self, market, gradient: GradientResult, value: np.ndarray, unit: OptionGreeks | None = None
     ) -> PillarGradient:
         if unit is None:
-            forward, _ = self._underlying(gradient.primal)
-            strike, expiry, _, vol, groups = self._option_inputs(market, forward)
-            unit = self._unit_greeks(forward, strike, expiry, vol, groups)
+            unit = self._evaluate(market, gradient.primal).unit
         return PillarGradient(
             gradient.layout, self._curve_gradient(gradient, unit), value, gradient.backend, gradient.method
         )
@@ -248,32 +258,12 @@ class SwaptionProgram:
         """Curve delta at sticky strike over every curve parameter."""
         gradient = self.program.gradient(market, backend=backend)
         raw = self.program.pricing_kernel(market, gradient)
-        forward, annuity = self._underlying(raw)
-        strike, expiry, _, vol, groups = self._option_inputs(market, forward)
-        unit = self._unit_greeks(forward, strike, expiry, vol, groups)
-        value = self.position * annuity * unit.value
-        return self._pillar(market, gradient, value, unit if raw is gradient.primal else None)
+        batch = self._evaluate(market, raw)
+        value = self.position * batch.annuity * batch.unit.value
+        return self._pillar(market, gradient, value, batch.unit if raw is gradient.primal else None)
 
 
-measure(SwaptionProgram, "zero_ladder")(pillar_measure)
-
-
-@measure(SwaptionProgram, "dv01")
-def _dv01(program, market, context):
-    """Change in PV at sticky strike for +1bp on every zero pillar of one curve; see :func:`dv01_from`."""
-    return dv01_from(context.gradient(program, market), program.program.inputs, market, context)
-
-
-@measure(SwaptionProgram, "gamma_1bp")
-def _gamma_1bp(program, market, context):
-    """Change in ``dv01`` for a +1bp parallel move of the same curve; see :func:`gamma_1bp_from`."""
-    return gamma_1bp_from(program, program.program.inputs, market, context)
-
-
-@measure(SwaptionProgram, "gamma_ladder")
-def _gamma_ladder(program, market, context):
-    """Per-pillar change in 01 for that move; see :func:`gamma_ladder_from`."""
-    return gamma_ladder_from(program, program.program.inputs, market, context)
+register_curve_measures(SwaptionProgram, lambda product: product.program.inputs)
 
 
 @register_with(pricer_registry, Swaption, overwrite=True)
@@ -289,6 +279,3 @@ class SwaptionPricer:
 
     def price(self, swaptions: list[Swaption], market, *, backend: Backend | None = None):
         return self.compile(swaptions, backend=backend).price(market)
-
-
-__all__ = ["SwaptionPricer", "SwaptionProgram", "SwaptionPricingResult", "SwaptionRiskResult"]

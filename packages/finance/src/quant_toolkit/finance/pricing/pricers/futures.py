@@ -1,4 +1,5 @@
 """SOFR futures pricing through the shared compounded/averaged rate engine."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -17,21 +18,17 @@ from quant_toolkit.finance.pricing.pricers.protocol import (
     CURVE_MEASURES,
     PillarGradient,
     declare_measures,
-    dv01_from,
-    gamma_1bp_from,
-    gamma_ladder_from,
-    measure,
     on_demand,
-    pillar_measure,
+    register_curve_measures,
     resolve_requests,
 )
-from quant_toolkit.finance.pricing.results import measures_dict, read_measure
+from quant_toolkit.finance.pricing.results import MeasureResult
 from quant_toolkit.finance.pricing.kernels import compile_portfolio
 from quant_toolkit.finance.pricing.types import Backend
 
 
 @dataclass(frozen=True)
-class FuturesPricingResult:
+class FuturesPricingResult(MeasureResult):
     """Model rate/price and variation-margin P&L for a futures strip.
 
     ``model_rate`` is the futures rate: ``forward_rate`` (the curve's rate over the reference
@@ -49,17 +46,12 @@ class FuturesPricingResult:
     gradient_method: str | None = None
 
     fields: ClassVar[dict[str, str]] = {
-        "rate": "model_rate", "price": "model_price", "pnl": "pnl",
-        "forward_rate": "forward_rate", "convexity": "convexity",
+        "rate": "model_rate",
+        "price": "model_price",
+        "pnl": "pnl",
+        "forward_rate": "forward_rate",
+        "convexity": "convexity",
     }
-
-    def get(self, measure: str):
-        """Measure by request name; ``None`` if a future does not answer it."""
-        return read_measure(self, self.fields, measure)
-
-    def as_dict(self, measures=None) -> dict[str, Any]:
-        """``{request name: value}``; see :func:`measures_dict`."""
-        return measures_dict(self, self.fields, measures)
 
     @property
     def value(self) -> np.ndarray:
@@ -112,9 +104,9 @@ class FuturesProgram:
         gradient = None if asked.isdisjoint(CURVE_MEASURES) else self.program.gradient(market)
         raw = self.program.pricing_kernel(market, gradient)
         result = self._prices(raw.rate, gradient)
-        cache = {}
+        cache = self.program.measure_cache(asked, settings, gradient)
         if gradient is not None:
-            cache = {"pillar_gradient": self._pillar(gradient, result.value), "gradient_backend": gradient.backend}
+            cache["pillar_gradient"] = self._pillar(gradient, result.value)
         result.extras.update(on_demand(self, market, asked, cache, settings))
         return result
 
@@ -141,10 +133,8 @@ class FuturesProgram:
         flow_grad = adjoint.cashflow_index_gradient if curve is None else adjoint.cashflow_gradient(curve, role="index")
         ki = self.program.inputs
         discount = adjoint.primal.df  # zero for an expired flow: its gradient row is zero too
-        scale = ki.period_frac * discount
-        live = scale != 0.0
-        rate_grad = np.zeros_like(flow_grad)
-        rate_grad[live] = flow_grad[live] / scale[live][:, None]
+        scale = (ki.period_frac * discount)[:, None]
+        rate_grad = np.divide(flow_grad, scale, out=np.zeros_like(flow_grad), where=scale != 0.0)
         price_grad = -100.0 * rate_grad
         pnl_grad = price_grad / 0.01 * self._point_value[:, None] * self._contracts[:, None]
         return FuturesRiskResult(rate_grad, price_grad, pnl_grad, adjoint.backend, adjoint.method)
@@ -160,25 +150,7 @@ class FuturesProgram:
         return self._pillar(gradient, self._prices(raw.rate).value)
 
 
-measure(FuturesProgram, "zero_ladder")(pillar_measure)
-
-
-@measure(FuturesProgram, "dv01")
-def _dv01(program, market, context):
-    """Change in margined P&L for +1bp on every zero pillar of one curve; see :func:`dv01_from`."""
-    return dv01_from(context.gradient(program, market), program.program.inputs, market, context)
-
-
-@measure(FuturesProgram, "gamma_1bp")
-def _gamma_1bp(program, market, context):
-    """Change in ``dv01`` for a +1bp parallel move of the same curve; see :func:`gamma_1bp_from`."""
-    return gamma_1bp_from(program, program.program.inputs, market, context)
-
-
-@measure(FuturesProgram, "gamma_ladder")
-def _gamma_ladder(program, market, context):
-    """Per-pillar change in 01 for that move; see :func:`gamma_ladder_from`."""
-    return gamma_ladder_from(program, program.program.inputs, market, context)
+register_curve_measures(FuturesProgram, lambda product: product.program.inputs)
 
 
 @register_with(pricer_registry, SofrFuture, overwrite=True)
@@ -198,6 +170,3 @@ class FuturesPricer:
         backend: Backend | None = None,
     ) -> FuturesPricingResult:
         return self.compile(futures, backend=backend).price(market)
-
-
-__all__ = ["FuturesPricer", "FuturesProgram", "FuturesPricingResult", "FuturesRiskResult"]

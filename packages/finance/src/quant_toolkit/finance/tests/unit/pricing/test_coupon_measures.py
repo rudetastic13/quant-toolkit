@@ -10,13 +10,14 @@ from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.instruments.enums import PrincipalExchange
 from quant_toolkit.finance.instruments.leg import FixedCoupon
 from quant_toolkit.finance.instruments.priceable import compile_instruments
-from quant_toolkit.finance.products import Deposit, FixedFloatSwap, SofrFuture, Swaption
+from quant_toolkit.finance.products import BasisSwap, Deposit, FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
 from quant_toolkit.finance.pricing import Valuation
 from quant_toolkit.finance.pricing.graphs import LEG_GRAPH
 from quant_toolkit.finance.pricing.pricers import LegPricer
+from quant_toolkit.finance.pricing.pricers.curve_measures import curve_rows, position_curves
 from quant_toolkit.finance.pricing.types import Backend
 
 CURVE = "USD.SOFR.1D"
@@ -226,6 +227,31 @@ class TestDv01(UnitTest):
         np.testing.assert_allclose(self.swap(self.market, ["dv01"], curve="USD.STDCSA").get("dv01"), default)
         with self.assertRaises(KeyError):
             self.swap(self.market, ["dv01"], curve="USD.NOPE.1D")
+
+    def test_default_curve_groups_are_lazy_and_shared_across_markets(self):
+        program = compile_instruments([self.swap], backend=Backend.Numba)
+        shocked = self.market.bump(CURVE, 0.005)
+        with patch("quant_toolkit.finance.pricing.pricers.base.curve_rows", wraps=curve_rows) as group:
+            program.price(self.market, ["zero_ladder"])
+            explicit = program.price(self.market, ["dv01"], curve=CURVE)
+            group.assert_not_called()
+            base = program.price(self.market, ["dv01", "gamma_1bp"])
+            moved = program.price(shocked, ["dv01"])
+            group.assert_called_once_with(program.inputs)
+        np.testing.assert_array_equal(base.get("dv01"), explicit.get("dv01"))
+        self.assertNotEqual(moved.get("dv01")[0], base.get("dv01")[0])
+        np.testing.assert_array_equal(moved.get("dv01"), program.price(shocked, ["dv01"], curve=CURVE).get("dv01"))
+
+    def test_mixed_positions_keep_ambiguous_basis_out_of_default_curve_groups(self):
+        deposit = Deposit(notional=1e6, rate=0.05, tenor="3M", as_of=self.as_of)
+        basis = BasisSwap(
+            receive_index=CURVE, pay_index="USD.FEDFUND.1D", spread_on="pay", notional=1e6, as_of=self.as_of, tenor="5Y"
+        )
+        program = LegPricer().compile([self.swap, basis, deposit, self.swap])
+        self.assertEqual(position_curves(program.inputs), [CURVE, None, "USD.STDCSA", CURVE])
+        groups = curve_rows(program.inputs)
+        np.testing.assert_array_equal(groups[CURVE], [0, 3])
+        np.testing.assert_array_equal(groups["USD.STDCSA"], [2])
 
     def test_unknown_setting_raises(self):
         with self.assertRaisesRegex(TypeError, "curve"):

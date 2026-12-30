@@ -1,6 +1,7 @@
 """Engine dispatch, finite-difference cost and cashflow risk parity."""
 
 import warnings
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -63,6 +64,45 @@ def test_preparation_and_protocols(book, market):
     changed = _market((0, 90, 365, 730, 2190))
     assert program.gradient(changed).layout.n_params == result.layout.n_params + 1
     assert native is not program.prepare(changed, backend=Backend.Numba)
+
+
+def test_independent_valuations_reuse_preparation_and_isolate_prices(book, market):
+    program = compile_instruments(book, backend=Backend.Numba)
+    engine = program.prepare(market)
+    base = program.valuation(market)
+    bumped = program.valuation(market.bump(SOFR, 1e-4))
+    with patch.object(engine, "reprice", wraps=engine.reprice) as reprice:
+        pv = base["pv"]
+        assert not np.array_equal(bumped["pv"], pv)
+        assert base["pv"] is pv
+        assert reprice.call_count == 2
+
+
+def test_engine_rebuild_refreshes_native_capability(book, market, monkeypatch):
+    engines = Registry("test")
+    engines.register(Backend.Numba, NumbaProgram)
+    monkeypatch.setattr(registry, "program_registry", engines)
+    program = compile_instruments(book, backend=Backend.Numba, gradient_backend=Backend.Numba)
+    assert program.native_backend(market) == Backend.Numba
+
+    engines.register(Backend.Numba, NumpyProgram, overwrite=True)
+    changed = _market((0, 90, 365, 730, 2190))
+    assert program.native_backend(changed) is None
+    assert isinstance(program.prepare(changed), NumpyProgram)
+    with pytest.raises(NotImplementedError, match="native"):
+        program.gradient(changed, method="native")
+
+
+def test_cashflow_report_recovers_missing_discount_factors(book, market):
+    program = compile_instruments(book)
+    engine = program.prepare(market)
+    raw = engine.reprice(market)
+    with patch.object(engine, "reprice", return_value=replace(raw, df=None)):
+        report = program.price(market, ["cashflows"]).cashflows
+    zero_cash = raw.rate == 0.0
+    assert zero_cash.any() and not zero_cash.all()
+    assert np.isnan(report.df[zero_cash]).all()
+    np.testing.assert_allclose(report.df[~zero_cash], raw.df[~zero_cash], rtol=1e-14, atol=0.0)
 
 
 def test_native_override_and_execution_errors(book, market, monkeypatch):
