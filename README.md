@@ -62,12 +62,30 @@ Each portion is its own distribution with its own `pyproject.toml`; versions mov
 packages/common/   quant-toolkit-common   quant_toolkit.common   core tools and patterns; imports no other portion
 packages/finance/  quant-toolkit-finance  quant_toolkit.finance  dates, calendars, curves, instruments, pricing, risk
 apps/excel/        quant-toolkit-xl       quant_toolkit.xl       Excel add-in (xlOil); standalone: `pip install -e apps/excel`
-pyproject.toml     quant-toolkit          meta-package (installs common + finance) and all tool config
+pyproject.toml     quant-toolkit          meta-package (installs common + finance) and shared tooling
 research/          scratch for trying out ideas; not a distribution
 ```
 
 Tests live inside each portion (`.../quant_toolkit/<portion>/tests`, mirroring the source structure). This is
 intentionally a monorepo.
+
+### Coverage reports
+
+Run from the repository root. Each command checks branch coverage against an 80% minimum.
+
+| Command | HTML report |
+|---|---|
+| `python -m pytest -m "not performance"` | `pytest-reports/cov-reports/index.html` |
+| `python -m pytest packages/common -m "not performance"` | `cov-reports/common/index.html` |
+| `python -m pytest packages/finance -m "not performance"` | `cov-reports/finance/index.html` |
+
+The combined run counts code exercised by either suite. Each standalone run measures
+only its own package. CI runs both packages separately and uploads their HTML reports
+as one coverage artifact per operating system. Extract the artifact and open the
+package's `index.html` with its supporting files alongside it.
+
+Use `--no-cov` for focused tests and timing runs. An explicit `--cov-report=html:PATH`
+overrides the default destination.
 
 ### Docstrings
 

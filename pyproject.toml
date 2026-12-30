@@ -2,7 +2,7 @@
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
-# Meta-package: installs the library portions; all tool config (pytest, coverage, ruff) lives here.
+# Meta-package with repository-wide pytest, coverage and Ruff settings.
 # Library:  pip install quant-toolkit    (common + finance)
 # The Excel add-in (apps/excel) is standalone: install it separately so Windows-only tooling never touches this env.
 [project]
@@ -57,7 +57,9 @@ testpaths = [
 consider_namespace_packages = true
 addopts = [
     "--import-mode=importlib",
-    "--cov=quant_toolkit", # coverage over every installed portion
+    # Name the portions so coverage discovers unimported modules under the shared namespace.
+    "--cov=quant_toolkit.common",
+    "--cov=quant_toolkit.finance",
     "--cov-report=html:./pytest-reports/cov-reports", # generate HTML coverage report
     #"--junitxml=./pytest-reports/junit.xml", # generate JUnit XML report
 ]
@@ -77,7 +79,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["quant_toolkit"]
+source = ["quant_toolkit.common", "quant_toolkit.finance"]
 omit = [
     "*/quant_toolkit/*/tests/*",
     "*\\quant_toolkit\\*\\tests\\*",

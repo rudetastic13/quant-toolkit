@@ -2,11 +2,14 @@
 
 They read the source checkout, so they skip when the package is installed without it (a wheel).
 """
+
 import ast
 import re
+import runpy
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from quant_toolkit.common.testing import UnitTest
 
@@ -25,9 +28,30 @@ ROOT = _repo_root()
 
 @unittest.skipIf(ROOT is None, "not running from a source checkout")
 class TestRepoLayout(UnitTest):
+    def test_standalone_coverage_destinations(self):
+        for name in ("common", "finance"):
+            package = ROOT / "packages" / name
+            configure = runpy.run_path(str(package / "conftest.py"))["pytest_configure"]
+            local = package / "pyproject.toml"
+            destination = str(ROOT / "cov-reports" / name)
+            for ini, reports, expected in (
+                (local, {"html": None, "term": None}, {"html": destination, "term": None}),
+                (local, {"html": "custom"}, {"html": "custom"}),
+                (local, None, None),
+                (ROOT / "pyproject.toml", {"html": None}, {"html": None}),
+                (None, {"html": None}, {"html": None}),
+            ):
+                with self.subTest(name=name, ini=ini, reports=reports):
+                    config = Mock(inipath=ini)
+                    config.getoption.return_value = reports
+                    configure(config)
+                    self.assertEqual(reports, expected)
+
     def test_no_init_at_namespace_root(self):
         # a stray quant_toolkit/__init__.py silently hides every other portion
-        offenders = [p for p in ROOT.rglob("__init__.py") if p.parent.name == "quant_toolkit" and p.parent.parent.name == "src"]
+        offenders = [
+            p for p in ROOT.rglob("__init__.py") if p.parent.name == "quant_toolkit" and p.parent.parent.name == "src"
+        ]
         self.assertEqual(offenders, [])
 
     def test_versions_match_VERSION_file(self):
