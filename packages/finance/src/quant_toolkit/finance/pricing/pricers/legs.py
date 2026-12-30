@@ -9,9 +9,8 @@ import numpy as np
 from quant_toolkit.common.registry import register_with
 from quant_toolkit.finance.dates import Term
 from quant_toolkit.finance.dates.term import TermType
-from quant_toolkit.finance.instruments.enums import AmortizationType, MarginTreatment
-from quant_toolkit.finance.instruments.leg import CouponSchedule, FixedCoupon, Leg, NotionalSchedule
-from quant_toolkit.finance.instruments.leg.coupon import Coupon
+from quant_toolkit.finance.instruments.enums import AmortizationType
+from quant_toolkit.finance.instruments.leg import CouponRow, CouponSchedule, Leg, NotionalSchedule
 from quant_toolkit.finance.instruments.priceable import pricer_registry
 from quant_toolkit.finance.products import BasisSwap, Deposit, FixedFloatSwap, Fra
 from quant_toolkit.finance.instruments.schedules.amortization import (
@@ -27,11 +26,10 @@ from quant_toolkit.finance.instruments.schedules.payment_schedule import (
     governing_index,
 )
 from quant_toolkit.finance.pricing.engines import select_backend
-from quant_toolkit.finance.pricing.kernels import NO_CAP, NO_FLOOR, CouponTerms, LegSpec, compile_portfolio
-from quant_toolkit.finance.pricing.kernels.compiler import CouponRow
+from quant_toolkit.finance.pricing.kernels import CouponTerms, LegSpec, compile_portfolio
 from quant_toolkit.finance.pricing.pricers.base import PricingProgram
 from quant_toolkit.finance.pricing.results import PricingResult
-from quant_toolkit.finance.pricing.types import Backend, RateKind
+from quant_toolkit.finance.pricing.types import Backend
 
 
 @runtime_checkable
@@ -50,11 +48,6 @@ def _business_days(term: Term | None) -> int:
     if term is None or term.term_type != TermType.BusinessDays:
         return 0
     return int(term.term_length)
-
-
-def _bound(value: float | None, sentinel: float) -> float:
-    """Map a bound to a column value. Only ``None`` means no bound, so a 0% floor survives."""
-    return sentinel if value is None else float(value)
 
 
 def projection_curve_name(leg: Leg, default: str | None = None) -> str | None:
@@ -89,21 +82,21 @@ def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str |
         For level-pay amortization on a leg with an index-linked period.
     """
     coupon = leg.coupon
-    rules = [event.coupon for event in coupon.events] if isinstance(coupon, CouponSchedule) else [coupon]
-    floating = any(rule.rate_kind.is_floating for rule in rules)
+    floating = leg.has_floating
     schedule, observations = _leg_schedules(leg, floating)
     starts = schedule.accrual_starts
     if isinstance(coupon, CouponSchedule):
+        rows = [event.coupon.to_row() for event in coupon.events]
         anchors = np.array([event.start_date.to_numpy() for event in coupon.events], dtype="datetime64[D]")
         anchors = align_anchors(
             anchors, schedule, leg.payment.bdc_accrual, leg.payment.accrual_calendar, path="coupon.events"
         )
         governing = governing_index(anchors, starts)
     else:
+        rows = [coupon.to_row()]
         anchors = starts[:1]  # one rule governs every period; level pay still needs an anchor
         governing = np.zeros(schedule.n_periods, dtype=np.intp)
-    rows = [_coupon_row(rule) for rule in rules]
-    balances = _leg_balances(leg, schedule, anchors, rules)
+    balances = _leg_balances(leg, schedule, anchors, rows)
     dates, amounts = principal_flows(schedule, balances, leg.principal.exchange)
     return LegSpec(
         payment_schedule=schedule,
@@ -116,21 +109,6 @@ def leg_spec(leg: Leg, sign: float, discount_curve: str, projection_curve: str |
         instrument=instrument,
         principal_dates=dates,
         principal_amounts=amounts,
-    )
-
-
-def _coupon_row(coupon: Coupon) -> CouponRow:
-    """Lower one fixed or floating rule to its column values."""
-    if isinstance(coupon, FixedCoupon):
-        return (RateKind.Fixed, float(coupon.rate), 0.0, NO_FLOOR, NO_CAP, NO_FLOOR, MarginTreatment.Inclusive)
-    return (
-        coupon.rate_kind,
-        0.0,
-        float(coupon.spread),
-        _bound(coupon.index_floor, NO_FLOOR),
-        _bound(coupon.cap, NO_CAP),
-        _bound(coupon.floor, NO_FLOOR),
-        coupon.margin_treatment,
     )
 
 
@@ -162,7 +140,7 @@ def _leg_schedules(leg: Leg, floating: bool) -> tuple[PaymentSchedule, Observati
     )
 
 
-def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rules: Sequence[Coupon]) -> np.ndarray:
+def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rows: Sequence[CouponRow]) -> np.ndarray:
     """Outstanding balance per period from the principal's rule or dated balances."""
     principal = leg.principal
     face = float(principal.notional)
@@ -178,7 +156,7 @@ def _leg_balances(leg: Leg, schedule: PaymentSchedule, anchors: np.ndarray, rule
         return np.full(schedule.n_periods, face)
     rates = None
     if rule.method is AmortizationType.LevelPay:
-        rates = np.array([coupon.rate if isinstance(coupon, FixedCoupon) else np.nan for coupon in rules])
+        rates = np.array([np.nan if row.rate_kind.is_floating else row.fixed_rate for row in rows], dtype=np.float64)
     return generated_balances(
         leg,
         schedule,

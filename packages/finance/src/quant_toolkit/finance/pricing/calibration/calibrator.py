@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from quant_toolkit.common.math.interpolation import Flat, Interpolator, Linear
+from quant_toolkit.common.math.interpolation import Interpolator, Linear
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
@@ -42,14 +42,7 @@ from quant_toolkit.finance.pricing.types import Backend
 FloatArray = np.ndarray
 DateArray = np.ndarray
 
-# Named schemes whose nodes are *local* (a node affects only its adjacent intervals), so a
-# sequential bootstrap is valid.  Kept for callers that speak in ``CurveInterpolator``;
-# ``CurveDefinition.is_local`` is the actual check and also covers interpolator instances.
-LOCAL_INTERPOLATORS = frozenset({CurveInterpolator.LogLinearDF, CurveInterpolator.RateLinear})
-
-
-def _is_local(scheme: tuple[CurveSpace, Interpolator]) -> bool:
-    return isinstance(scheme[1], (Linear, Flat))
+LOCAL_INTERPOLATORS = frozenset(scheme for scheme in CurveInterpolator if scheme.is_local)
 
 
 @dataclass(frozen=True)
@@ -102,7 +95,7 @@ class CurveDefinition:
     @property
     def is_local(self) -> bool:
         """Whether a node only moves its adjacent intervals (bootstrap-safe)."""
-        return _is_local(self.scheme)
+        return self.interpolation.is_local
 
     @property
     def is_log_linear(self) -> bool:
@@ -402,9 +395,9 @@ class CurveCalibrator:
             batch = QuoteBatch(helpers)
 
         template = self.target.starting_curve(market, pillars, batch.quotes)
-        scheme = template.scheme
+        space, interpolator = template.scheme
         if key in market:
-            scheme_label = f"{scheme[1]!r} in {scheme[0].name} space"
+            scheme_label = f"{interpolator!r} in {space.name} space"
             x0 = template.params
 
             def bind(z: FloatArray) -> MarketContext:
@@ -416,13 +409,12 @@ class CurveCalibrator:
             def bind(z: FloatArray) -> MarketContext:
                 return self.target.bind(market, template.with_params(z))
 
-        if self.solver.requires_local_interpolation and not _is_local(scheme):
+        if self.solver.requires_local_interpolation and not interpolator.is_local:
             local = ", ".join(i.name for i in LOCAL_INTERPOLATORS)
             raise ValueError(
-                f"{type(self.solver).__name__} requires a local interpolator (Linear or Flat in "
-                f"either space, e.g. {local}); got {scheme_label}"
+                f"{type(self.solver).__name__} requires a local interpolator (e.g. {local}); got {scheme_label}"
             )
-        is_log_linear = scheme[0] is CurveSpace.LogDF and scheme[1] == Linear()
+        is_log_linear = space is CurveSpace.LogDF and interpolator == Linear()
         if jacobian and jacobian_backend == Backend.Jax and not is_log_linear:
             raise NotImplementedError(
                 "calibrate(jacobian_backend=Backend.Jax) requires CurveInterpolator.LogLinearDF "

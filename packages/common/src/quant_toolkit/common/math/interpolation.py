@@ -17,7 +17,7 @@ extrapolation is :class:`~quant_toolkit.common.math.line.Line1d`'s job.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -46,7 +46,12 @@ class BoundInterpolator(Protocol):
 
 @runtime_checkable
 class Interpolator(Protocol):
-    """A scheme and its parameters; ``fit`` binds it to nodes."""
+    """A scheme and its parameters. ``fit`` binds it to nodes.
+
+    ``is_local`` is true when changing a node value can affect only adjacent intervals.
+    """
+
+    is_local: ClassVar[bool]
 
     def fit(self, x: FloatArray, y: FloatArray) -> BoundInterpolator: ...
 
@@ -120,6 +125,8 @@ class Flat:
     A Friday fixing covers Saturday and Sunday; Monday's fixing takes over on Monday.
     """
 
+    is_local: ClassVar[bool] = True
+
     def fit(self, x: FloatArray, y: FloatArray) -> BoundInterpolator:
         return BoundFlat(x, y)
 
@@ -127,6 +134,8 @@ class Flat:
 @dataclass(frozen=True)
 class Linear:
     """Piecewise linear in ``y``.  Local: a node moves only its two adjacent intervals."""
+
+    is_local: ClassVar[bool] = True
 
     def fit(self, x: FloatArray, y: FloatArray) -> BoundInterpolator:
         _require_two_nodes(x, "Linear")
@@ -143,6 +152,8 @@ class Cubic:
     ``a`` and ``b``; ``((1, a), (1, b))`` first derivatives.  ``"not-a-knot"`` is also valid.
     Global: every node affects the whole curve.
     """
+
+    is_local: ClassVar[bool] = False
 
     bc_type: str | tuple = "natural"
 
@@ -161,6 +172,8 @@ class Quadratic:
     agree.
     """
 
+    is_local: ClassVar[bool] = False
+
     left_slope: float = 0.0
     right_slope: float = 0.0
 
@@ -178,8 +191,10 @@ class Mixed:
 
     Segments are fit independently, so the interpolant is continuous in value at the switch
     but not in slope.  Typical use: ``Linear`` over the meeting-dated front end and ``Cubic``
-    beyond it.
+    beyond it.  The scheme cannot guarantee locality because either segment may be global.
     """
+
+    is_local: ClassVar[bool] = False
 
     short: Interpolator
     long: Interpolator

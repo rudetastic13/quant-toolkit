@@ -1,7 +1,7 @@
 """Coupon rules shared by flat legs and explicitly dated events."""
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from quant_toolkit.common.object import CommonObject, ValidationResult, serializable
 from quant_toolkit.finance.conventions import CurveKey
@@ -9,6 +9,22 @@ from quant_toolkit.finance.instruments.enums import MarginTreatment, RateKind
 from quant_toolkit.finance.instruments.enums import InstrumentValidationType as Category
 
 from ._validation import finite_amount
+
+
+class CouponRow(NamedTuple):
+    """Scalar terms of one coupon event, with annual decimal rates and optional bounds.
+
+    The leg supplies the projection key. An absent bound stays ``None`` until the
+    event is expanded into numeric columns.
+    """
+
+    rate_kind: RateKind
+    fixed_rate: float = 0.0
+    spread: float = 0.0
+    index_floor: float | None = None
+    cap: float | None = None
+    floor: float | None = None
+    margin: MarginTreatment = MarginTreatment.Inclusive
 
 
 @serializable("FixedCoupon")
@@ -24,6 +40,10 @@ class FixedCoupon(CommonObject):
 
     rate: float
     rate_kind: ClassVar[RateKind] = RateKind.Fixed
+
+    def to_row(self) -> CouponRow:
+        """Return the fixed rate with the default terms for unused fields."""
+        return CouponRow(self.rate_kind, fixed_rate=self.rate)
 
     def _validate_impl(self, result: ValidationResult) -> None:
         if not finite_amount(self.rate):
@@ -57,6 +77,17 @@ class FloatingCoupon(CommonObject):
     floor: float | None = None
     cap: float | None = None
     margin_treatment: MarginTreatment = MarginTreatment.Inclusive
+
+    def to_row(self) -> CouponRow:
+        """Return the index-linked terms, preserving explicit zero bounds."""
+        return CouponRow(
+            rate_kind=self.rate_kind,
+            spread=self.spread,
+            index_floor=self.index_floor,
+            cap=self.cap,
+            floor=self.floor,
+            margin=self.margin_treatment,
+        )
 
     def _validate_impl(self, result: ValidationResult) -> None:
         if not isinstance(self.rate_index, CurveKey) or not self.rate_index.is_projection:

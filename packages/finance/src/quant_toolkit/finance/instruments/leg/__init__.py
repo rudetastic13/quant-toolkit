@@ -3,7 +3,7 @@
 from quant_toolkit.finance.instruments.enums import RateKind
 
 from .amortization import Amortization
-from .coupon import Coupon, FixedCoupon, FloatingCoupon
+from .coupon import Coupon, CouponRow, FixedCoupon, FloatingCoupon
 from .leg import Leg
 from .observation import ObservationConvention
 from .payment import PaymentConvention
@@ -14,6 +14,7 @@ __all__ = [
     "Amortization",
     "Coupon",
     "CouponEvent",
+    "CouponRow",
     "CouponSchedule",
     "FixedCoupon",
     "FloatingCoupon",
