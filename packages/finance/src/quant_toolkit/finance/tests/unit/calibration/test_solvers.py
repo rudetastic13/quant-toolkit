@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from quant_toolkit.common.testing import UnitTest
-from quant_toolkit.finance.pricing.calibration.solvers import Bootstrapper, GlobalSolver
+from quant_toolkit.finance.calibration.solvers import Bootstrapper, GlobalSolver
 
 
 @pytest.mark.calibration

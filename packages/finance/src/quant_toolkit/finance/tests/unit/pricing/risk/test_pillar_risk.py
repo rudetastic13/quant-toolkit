@@ -9,9 +9,9 @@ from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture, Swaption
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve, bp
 from quant_toolkit.finance.markets.vols import FlatVolSurface, ModelVolCube, VolNamespace, VolUnits
-from quant_toolkit.finance.pricing.calibration import deposit_helper, fra_helper, futures_helper, swap_helper
+from quant_toolkit.finance.calibration import deposit_helper, fra_helper, futures_helper, swap_helper
 from quant_toolkit.finance.pricing.pricers import FuturesPricer, SwapPricer, SwaptionPricer
-from quant_toolkit.finance.pricing.risk import NumbaRisk, calibration_jacobian, pillar_risk, template_jacobian
+from quant_toolkit.finance.pricing.risk import NumbaRisk, pillar_risk, template_jacobian
 from quant_toolkit.finance.pricing.types import Backend
 
 SOFR = "USD.SOFR.1D"
@@ -153,11 +153,6 @@ class TestTemplateJacobian(UnitTest):
         with self.assertWarnsRegex(RuntimeWarning, "finite differences"):
             jac = template_jacobian(self.sofr_helpers, self.market, backend=Backend.Numpy)
         np.testing.assert_allclose(jac.block(SOFR), _fd(self.sofr_helpers, self.market, SOFR), rtol=1e-6, atol=1e-8)
-
-    def test_calibration_jacobian_is_the_target_block(self):
-        jac = template_jacobian(self.sofr_helpers, self.market)
-        np.testing.assert_array_equal(calibration_jacobian(self.sofr_helpers, SOFR, self.market), jac.block(SOFR))
-        np.testing.assert_array_equal(calibration_jacobian(self.sofr_helpers, STDCSA, self.market), jac.block(SOFR))
 
     def test_multi_curve_blocks_match_finite_differences(self):
         helpers = self.sofr_helpers + self.ff_helpers

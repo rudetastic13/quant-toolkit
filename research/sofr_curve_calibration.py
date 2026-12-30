@@ -35,7 +35,7 @@ from quant_toolkit.finance.products import Deposit, FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets import RateGenerator
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     Bootstrapper,
     CalibrationResult,
     CurveCalibrator,

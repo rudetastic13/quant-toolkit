@@ -55,6 +55,7 @@ Paths below are relative to the corresponding `src/quant_toolkit/` directory.
 - `Term` parses tenors such as `5D`, `3M`, and `1Y` and supports NumPy operations. Date arithmetic dispatches through `finance/dates/term/term_math_registry.py`. Reuse the existing enums for frequency, business-day convention, direction, and roll.
 - `DiscountCurve` operates on float day offsets. `ZeroCurve` uses `Line1d` in log-discount or zero-rate space. `CompositeCurve` combines weighted log discounts. Preserve `params`, `with_params`, and `log_df_affine` for engine sensitivities. Use `leaves()` and `replace()` to work with shared components. See the [curve reference](docs/curves/README.md).
 - `YieldCurve` adds dates, a key, fixings, and projection conventions. `market[key]` returns that wrapper and `.zero_curve` exposes the math. Use `CurveKey` for projection keys (`USD.SOFR.1D`) and discount keys (`USD.STDCSA`). Each currency has a `YieldCurveGroup`. Register funding aliases on the same curve object to share its parameter block. See [curve architecture](docs/curve_architecture.md) and [market registration](docs/yield_curve_group_plan.md).
+- `finance/calibration/` sits beside `pricing` and builds on its compiled programs and gradients. Risk templates reuse its quote instruments and `QuoteJacobian`, so calibration never imports `pricing/risk`. A `RiskTemplate` needs only a market and instruments, not a calibration result.
 - Follow the [pricing flow](docs/pricing_architecture.md) from instrument to compiled `PricingProgram` to reprice. Preserve [engine selection](docs/engine_selection.md) so valuation and risk use the same backend.
 
 ## DAG and financial math
@@ -91,7 +92,7 @@ Paths below are relative to the corresponding `src/quant_toolkit/` directory.
 
 ### Test commands and helpers
 
-Root pytest discovery covers common and finance under `src/quant_toolkit/<portion>/tests/`. Mirror the source layout and pass other test paths explicitly. The `quant_toolkit.common.testing` base classes `UnitTest`, `IntegrationTest`, and `PerformanceTest` apply their respective pytest markers. Reuse `numpy_array_asserts.py` and `expects_loader.py` for array comparisons and expected data.
+Root pytest discovery covers common and finance under `src/quant_toolkit/<portion>/tests/`. Mirror the source layout and pass other test paths explicitly. The `quant_toolkit.common.testing` base classes `UnitTest`, `IntegrationTest`, `RegressionTest`, and `PerformanceTest` apply their respective pytest markers. Reuse `numpy_array_asserts.py` and `expects_loader.py` for array comparisons and expected data.
 
 ```bash
 python -m pytest
@@ -102,6 +103,7 @@ python -m pytest -m performance --no-cov -s
 ```
 
 - Default runs collect branch coverage with an 80% threshold and write HTML to `pytest-reports/cov-reports/`. Use `--no-cov` for focused checks and timings. See the root pytest configuration for registered markers.
+- Pin numbers with `TableRegressionRunner` from `common/testing/regression.py`: supply `load_inputs` and `execute`, and it stores and compares the tables. [test_layers.py](packages/finance/src/quant_toolkit/finance/tests/regression/test_layers.py) covers calibration, pricing and risk separately. Run it before and after a refactor. Set `REGRESSION_UPDATE_EXPECTS=1` only for a deliberate refresh and review changes under `tests/regression/expects/`.
 - Use `Benchmark` and `BenchmarkSuite` from `common/testing/benchmark.py` for correctness checks and comparisons against a baseline. Reports go to `pytest-reports/benchmarks/`. Coverage disables stored-ratio checks. Set `BENCHMARK_UPDATE_EXPECTS=1` only for a deliberate refresh and review changes under `tests/performance/expects/`.
 
 ## Working in this repository

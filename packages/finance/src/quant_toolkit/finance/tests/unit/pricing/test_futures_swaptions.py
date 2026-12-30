@@ -12,7 +12,7 @@ from quant_toolkit.finance.products.stir import imm_date, next_quarterly_imm
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, YieldCurve
 from quant_toolkit.finance.markets.vols import FlatVolSurface, GridVolSurface, ModelVolCube, VolNamespace, VolUnits
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,

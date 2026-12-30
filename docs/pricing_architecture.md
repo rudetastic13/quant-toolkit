@@ -329,7 +329,7 @@ pricing and sensitivity rules in the relevant engines and test backend parity.
 
 ## 8. Calibration layer
 
-`quant_toolkit.finance.pricing.calibration` builds market curves from quotes. It wires three things — a
+`quant_toolkit.finance.calibration` builds market curves from quotes. It wires three things — a
 list of **calibration instruments**, a **solver**, and a **target curve definition** — into
 one residual closure and hands it to the solver. The returned `CalibrationResult` contains
 the solved `zero_curve` and a frozen `market` with the curve registered under its target
@@ -446,7 +446,7 @@ compares the implied par rate with the quote.
 ```python
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator, CurveDefinition, GlobalSolver,
     deposit_helper, fra_helper, swap_helper,
 )
@@ -489,7 +489,7 @@ the program reads both `USD.SOFR.1D` and its funding alias `USD.STDCSA`.
 
 For a registered target, the calibrator moves the atom owned by that key and holds
 the other components fixed. This lets a term curve share a SOFR base while fitting
-its own spread. The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_ftp_chain.py)
+its own spread. The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/calibration/test_ftp_chain.py)
 shows a sequential solve with shared curves.
 
 #### Letting the graph choose the solve order
@@ -498,7 +498,7 @@ Pass the helpers in any order. Each helper names the target it fits, and its
 projection and discount reads determine which other curves it needs.
 
 ```python
-from quant_toolkit.finance.pricing.calibration import calibrate, compile_calibration
+from quant_toolkit.finance.calibration import calibrate, compile_calibration
 
 fit = calibrate(helpers, as_of=as_of)
 sofr = fit.market["USD.SOFR.1D"]
@@ -577,7 +577,7 @@ Use `JointCalibrator` when the quotes for each curve depend on the other curve.
 Here the Fed Funds swaps discount on SOFR, and the SOFR basis quotes read Fed Funds.
 
 ```python
-from quant_toolkit.finance.pricing.calibration import JointCalibrator, spread_helper
+from quant_toolkit.finance.calibration import JointCalibrator, spread_helper
 
 sofr, fed = "USD.SOFR.1D", "USD.FEDFUND.1D"
 joint = JointCalibrator(
@@ -599,7 +599,8 @@ Each target contributes one owned zero curve. Other market parameters stay fixed
 The slices follow target order, then pillar date, for both quote rows and parameter
 columns. Each trial returns implied quotes and derivatives together. For basis swaps,
 the derivative includes both the swap PV and the signed annuity of the quoted leg.
-`jacobian=True` exposes the final solver matrix without extra repricing.
+`jacobian=True` exposes the final solver matrix without extra repricing. It describes the
+fit. For risk to quotes, use a [risk template](#97-risk-to-the-template-quotes) on the fitted market.
 
 Deposits and FRAs use the curve's log-discount derivatives. Swaps and futures use
 the engine adjoint. If a futures convexity adjustment is a callable, only the
@@ -720,7 +721,7 @@ unit fixed coupon. The helper sets `fixed_indices` and `floating_indices` from
 Calibration and risk use `compile_swap_quotes` to price a strip in one program.
 
 ```python
-from quant_toolkit.finance.pricing.calibration import swap_helper
+from quant_toolkit.finance.calibration import swap_helper
 
 # rate=0.0 is a placeholder quote — implied() ignores it and reads off the curve
 par_2y  = swap_helper(rate=0.0, tenor="2Y",  as_of=as_of).implied(market)  # ~0.04200

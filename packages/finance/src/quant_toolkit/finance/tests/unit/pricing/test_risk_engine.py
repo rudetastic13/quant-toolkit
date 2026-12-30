@@ -93,7 +93,7 @@ class TestRiskEngine(UnitTest):
 class TestRiskEngineTemplate(UnitTest):
 
     def setUp(self):
-        from quant_toolkit.finance.pricing.calibration import Quote, swap_helper
+        from quant_toolkit.finance.calibration import Quote, swap_helper
         from quant_toolkit.finance.pricing.risk.template import RiskTemplate
 
         self.as_of = Date(2026, 6, 1)

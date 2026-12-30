@@ -58,77 +58,65 @@ class CalibrationInstrument(Protocol):
     def residual(self, market: MarketContext) -> float: ...
 
 
-def _as_date_array(d) -> np.ndarray:
-    return np.array([d.to_numpy()], dtype="datetime64[D]")
+class _QuotedInstrument:
+    """Residual shared by the built-in helpers."""
+
+    quote: Quote
+
+    def residual(self, market: MarketContext) -> float:
+        """Model minus market, in the units of the quote."""
+        return self.implied(market) - self.quote.value
+
+
+class _SimpleRateQuote(_QuotedInstrument):
+    """Simple money-market rate over one accrual window, which needs no discounting."""
+
+    curve: str
+    product: Deposit | Fra
+    discount_keys: ClassVar[tuple[str, ...]] = ()
+
+    @property
+    def projection_keys(self) -> tuple[str, ...]:
+        return (str(self.product.rate_index),)
+
+    @property
+    def pillar_date(self) -> np.datetime64:
+        return np.datetime64(self.product.maturity.to_numpy(), "D")
+
+    def implied(self, market: MarketContext) -> float:
+        starts, ends = (
+            np.array([date.to_numpy()], dtype="datetime64[D]") for date in (self.product.effective, self.product.maturity)
+        )
+        return float(RateGenerator(market).simple_rate(self.curve, starts, ends, self.product.day_count_method)[0])
 
 
 @dataclass
-class DepositHelper:
+class DepositHelper(_SimpleRateQuote):
     """A cash deposit whose quote is the simple money-market rate over its accrual window."""
 
     deposit: Deposit
     quote: Quote
     curve: str
-    discount_keys: ClassVar[tuple[str, ...]] = ()
 
     @property
-    def projection_keys(self) -> tuple[str, ...]:
-        return (str(self.deposit.rate_index),)
-
-    @property
-    def pillar_date(self) -> np.datetime64:
-        return np.datetime64(self.deposit.maturity.to_numpy(), "D")
-
-    def implied(self, market: MarketContext) -> float:
-        starts = _as_date_array(self.deposit.effective)
-        ends = _as_date_array(self.deposit.maturity)
-        return float(
-            RateGenerator(market).simple_rate(
-                self.curve,
-                starts,
-                ends,
-                self.deposit.day_count_method,
-            )[0]
-        )
-
-    def residual(self, market: MarketContext) -> float:
-        return self.implied(market) - self.quote.value
+    def product(self) -> Deposit:
+        return self.deposit
 
 
 @dataclass
-class FraHelper:
+class FraHelper(_SimpleRateQuote):
     """A forward rate agreement whose quote is the simple forward rate over [start, end]."""
 
     fra: Fra
     quote: Quote
     curve: str
-    discount_keys: ClassVar[tuple[str, ...]] = ()
 
     @property
-    def projection_keys(self) -> tuple[str, ...]:
-        return (str(self.fra.rate_index),)
-
-    @property
-    def pillar_date(self) -> np.datetime64:
-        return np.datetime64(self.fra.maturity.to_numpy(), "D")
-
-    def implied(self, market: MarketContext) -> float:
-        starts = _as_date_array(self.fra.effective)
-        ends = _as_date_array(self.fra.maturity)
-        return float(
-            RateGenerator(market).simple_rate(
-                self.curve,
-                starts,
-                ends,
-                self.fra.day_count_method,
-            )[0]
-        )
-
-    def residual(self, market: MarketContext) -> float:
-        return self.implied(market) - self.quote.value
+    def product(self) -> Fra:
+        return self.fra
 
 
-class _SwapQuote:
+class _SwapQuote(_QuotedInstrument):
     """Share the resolved grids between pillar discovery and strip pricing."""
 
     swap: FixedFloatSwap | BasisSwap
@@ -198,9 +186,6 @@ class SwapHelper(_SwapQuote):
             floating_legs=self.floating_indices,
         )
 
-    def residual(self, market: MarketContext) -> float:
-        return self.implied(market) - self.quote.value
-
 
 @dataclass
 class SpreadHelper(_SwapQuote):
@@ -213,12 +198,9 @@ class SpreadHelper(_SwapQuote):
     def implied(self, market: MarketContext) -> float:
         return float(self.program.price(market, ["par_spread"]).get("par_spread")[0])
 
-    def residual(self, market: MarketContext) -> float:
-        return self.implied(market) - self.quote.value
-
 
 @dataclass
-class FuturesHelper:
+class FuturesHelper(_QuotedInstrument):
     """SOFR futures quote in decimal rates. A callable adjustment reads each trial market."""
 
     future: SofrFuture
@@ -252,9 +234,6 @@ class FuturesHelper:
         """Decimal futures rate, including the helper's adjustment exactly once."""
         return float(self._program.program.reprice(market).rate[0]) + self.convexity_adjustment(market)
 
-    def residual(self, market: MarketContext) -> float:
-        return self.implied(market) - self.quote.value
-
     def add_convexity_gradient(self, market: MarketContext, key: str, gradient: np.ndarray) -> None:
         """Add the adjustment sensitivity to the curve gradient in place using 0.01 bp central bumps."""
         if not callable(self.convexity):
@@ -267,12 +246,6 @@ class FuturesHelper:
             down = self.convexity_adjustment(market.bump(key, -bump))
             gradient[i] += (up - down) / (2 * step)
             bump[i] = 0.0
-
-    def numba_gradient(self, market: MarketContext) -> np.ndarray:
-        """Forward adjoint plus the adjustment's sensitivity to the fitted curve."""
-        gradient = self._program.risk(market, self.curve).rate_gradient[0]
-        self.add_convexity_gradient(market, self.curve, gradient)
-        return gradient
 
 
 # Templates use NaN for missing quotes. Keep the placeholder off contractual coupons.
@@ -425,4 +398,3 @@ def futures_helper(
         curve=str(future.rate_index),
         convexity=convexity,
     )
-

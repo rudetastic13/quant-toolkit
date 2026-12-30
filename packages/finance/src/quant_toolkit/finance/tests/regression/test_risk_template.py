@@ -8,22 +8,18 @@ a number moving.  Refresh deliberately with::
 
 from __future__ import annotations
 
-import os
 from dataclasses import replace
 
-import numpy as np
 import pandas as pd
-import pytest
 
-from quant_toolkit.common.testing import UnitTest
-from quant_toolkit.common.testing.expects_loader import ModuleLoader
+from quant_toolkit.common.testing.regression import TableRegressionRunner
 from quant_toolkit.common.registry import Registry
 from quant_toolkit.finance.conventions import ConventionRegistry, default_registry
 from quant_toolkit.finance.dates import Date, Direction
 from quant_toolkit.finance.products import FixedFloatSwap, SofrFuture
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,
@@ -35,8 +31,6 @@ from quant_toolkit.finance.pricing.pricers import FuturesPricer, SwapPricer
 from quant_toolkit.finance.pricing.risk import pillar_risk
 from quant_toolkit.finance.pricing.risk.template import RiskTemplate
 
-EXPECTS_MODULE = "quant_toolkit.finance.tests.regression.expects.risk_template"
-UPDATE = os.environ.get("REGRESSION_UPDATE_EXPECTS") == "1"
 AS_OF = Date(2026, 6, 1)
 SOFR = "USD.SOFR.1D"
 
@@ -56,89 +50,73 @@ def production_market() -> MarketContext:
     return CurveCalibrator(helpers, GlobalSolver(), definition).calibrate(MarketContext(AS_OF)).market
 
 
-@pytest.mark.regression
-class TestRiskTemplateRegression(UnitTest):
+def forward_registry() -> ConventionRegistry:
+    """SOFR swaps generated forward: the frozen book and its 15M/18M/21M template quotes use back stubs."""
+    registry = ConventionRegistry(conventions=Registry("risk template"))
+    conventions = default_registry.get(SOFR)
+    swap = conventions.swap
+    forward = replace(
+        swap,
+        fixed_leg=replace(swap.fixed_leg, direction=Direction.Forward),
+        float_leg=replace(swap.float_leg, direction=Direction.Forward),
+    )
+    registry.register("USD", "SOFR", replace(conventions, swap=forward))
+    return registry
 
-    def setUp(self):
-        self.market = production_market()
-        # This frozen book and its 15M/18M/21M template quotes use back stubs.
-        registry = ConventionRegistry(conventions=Registry("risk template"))
-        conventions = default_registry.get(SOFR)
-        swap = conventions.swap
-        forward = replace(
-            swap,
-            fixed_leg=replace(swap.fixed_leg, direction=Direction.Forward),
-            float_leg=replace(swap.float_leg, direction=Direction.Forward),
-        )
-        registry.register("USD", "SOFR", replace(conventions, swap=forward))
-        self.template = RiskTemplate(
-            [swap_helper(rate=0.0, tenor=t, as_of=AS_OF, registry=registry) for t in TEMPLATE],
-            labels=TEMPLATE,
-            name="SOFR par",
-        )
-        self.bound = self.template.bind(self.market)
-        swaps = SwapPricer().compile(
-            [
-                FixedFloatSwap(notional=100e6, rate_index="USD.SOFR.1D", fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
-                FixedFloatSwap(notional=-60e6, rate_index="USD.SOFR.1D", fixed_rate=0.041, tenor="10Y", as_of=AS_OF),
-                FixedFloatSwap(
-                    notional=30e6,
-                    rate_index="USD.SOFR.1D",
-                    fixed_rate=0.043,
-                    tenor="18M",
-                    as_of=AS_OF,
-                    registry=registry,
-                ),
-            ]
-        )
-        futures = FuturesPricer().compile(
-            [
-                SofrFuture.from_contract_month(contract="SR3", month=m, as_of=AS_OF, contracts=50)
-                for m in ("Z26", "H27", "M27", "U27")
-            ]
-        )
-        self.swap_risk = self.bound.quote_risk(
-            pillar_risk(swaps, self.market, labels=("5Y recv", "10Y pay", "18M recv"))
-        )
-        self.future_risk = self.bound.quote_risk(pillar_risk(futures, self.market, labels=("Z26", "H27", "M27", "U27")))
 
-    def _tables(self) -> dict[str, pd.DataFrame]:
-        def quote_table(risk):
-            frame = pd.DataFrame(risk.dv01, columns=list(risk.labels), index=list(risk.positions)).reset_index(
-                names="position"
-            )
-            frame["pillar_parallel"] = risk.pillar_parallel * 1e-4
-            frame["template_parallel"] = risk.template_parallel * 1e-4
-            frame["unexplained_max"] = risk.unexplained_max * 1e-4
-            return frame
+def _quote_table(risk) -> pd.DataFrame:
+    frame = pd.DataFrame(risk.dv01, columns=list(risk.labels), index=list(risk.positions)).reset_index(names="position")
+    frame["pillar_parallel"] = risk.pillar_parallel * 1e-4
+    frame["template_parallel"] = risk.template_parallel * 1e-4
+    frame["unexplained_max"] = risk.unexplained_max * 1e-4
+    return frame
 
-        diagnostics = pd.DataFrame(
+
+class TestRiskTemplateRegression(TableRegressionRunner):
+    expects_module = "quant_toolkit.finance.tests.regression.expects.risk_template"
+    rtol = 1e-8
+    atol = 1e-6
+
+    def load_inputs(self):
+        registry = forward_registry()
+        swaps = {
+            "5Y recv": FixedFloatSwap(notional=100e6, rate_index=SOFR, fixed_rate=0.04, tenor="5Y", as_of=AS_OF),
+            "10Y pay": FixedFloatSwap(notional=-60e6, rate_index=SOFR, fixed_rate=0.041, tenor="10Y", as_of=AS_OF),
+            "18M recv": FixedFloatSwap(
+                notional=30e6, rate_index=SOFR, fixed_rate=0.043, tenor="18M", as_of=AS_OF, registry=registry
+            ),
+        }
+        futures = {
+            month: SofrFuture.from_contract_month(contract="SR3", month=month, as_of=AS_OF, contracts=50)
+            for month in ("Z26", "H27", "M27", "U27")
+        }
+        self.inputs = {
+            "market": production_market(),
+            "template": RiskTemplate(
+                [swap_helper(rate=0.0, tenor=t, as_of=AS_OF, registry=registry) for t in TEMPLATE],
+                labels=TEMPLATE,
+                name="SOFR par",
+            ),
+            "swaps": swaps,
+            "futures": futures,
+        }
+
+    def execute(self):
+        market = self.inputs["market"]
+        bound = self.outputs["bound"] = self.inputs["template"].bind(market)
+        for name, pricer in (("swaps", SwapPricer()), ("futures", FuturesPricer())):
+            book = self.inputs[name]
+            program = pricer.compile(list(book.values()))
+            risk = self.outputs[name] = bound.quote_risk(pillar_risk(program, market, labels=tuple(book)))
+            self.results[name] = _quote_table(risk)
+        self.results["template"] = pd.DataFrame(
             {
-                "node": list(self.bound.labels),
-                "leverage": self.bound.diagnostics.leverage,
-                "unit_sensitivity": self.bound.unit_sensitivity,
-                "implied": self.bound.implied,
+                "node": list(bound.labels),
+                "leverage": bound.diagnostics.leverage,
+                "unit_sensitivity": bound.unit_sensitivity,
+                "implied": bound.implied,
             }
-        )
-        diagnostics["condition"] = self.bound.diagnostics.condition
-        return {"swaps": quote_table(self.swap_risk), "futures": quote_table(self.future_risk), "template": diagnostics}
+        ).assign(condition=bound.diagnostics.condition)
 
-    def test_quote_risk_matches_expects(self):
-        tables = self._tables()
-        loader = ModuleLoader(EXPECTS_MODULE)
-        if UPDATE:
-            loader.update("risk_template", tables)
-            self.skipTest("expects refreshed")
-        expects = loader.load()
-        for name, got in tables.items():
-            with self.subTest(table=name):
-                self.assertIn(name, expects, "no stored expects; run with REGRESSION_UPDATE_EXPECTS=1")
-                want = expects[name]
-                self.assertEqual(list(got.columns), list(want.columns))
-                for column in got.columns:
-                    if got[column].dtype.kind == "f":
-                        np.testing.assert_allclose(
-                            got[column].to_numpy(), want[column].to_numpy().astype(float), rtol=1e-8, atol=1e-6
-                        )
-                    else:
-                        self.assertEqual(list(got[column]), list(want[column]))
+    def test_quote_risk(self):
+        self.run_test()

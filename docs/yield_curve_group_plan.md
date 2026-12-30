@@ -112,7 +112,7 @@ level, and calibration and valuation must use the same `S` (the group's `fx_rate
 
 ## 5. Worked example: the USD set including FTP
 
-The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/pricing/calibration/test_ftp_chain.py)
+The [FTP chain test](../packages/finance/src/quant_toolkit/finance/tests/unit/calibration/test_ftp_chain.py)
 builds SOFR, UST and FTP in sequence. The table shows how those curves can share
 a market with additional projection and collateral curves. Apply arithmetic to
 `market[key].zero_curve`, then register the result under the new key.

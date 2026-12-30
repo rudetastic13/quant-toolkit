@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from quant_toolkit.finance.pricing.calibration.solvers import SolverResult
+from quant_toolkit.finance.calibration.solvers import SolverResult
 
 
 @dataclass(frozen=True)

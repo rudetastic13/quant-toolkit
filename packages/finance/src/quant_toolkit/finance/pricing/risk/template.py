@@ -32,7 +32,7 @@ from scipy.linalg import lu_factor, lu_solve
 
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.dates import Date
-from quant_toolkit.finance.pricing.calibration.instruments import (
+from quant_toolkit.finance.calibration.instruments import (
     DepositHelper,
     FraHelper,
     FuturesHelper,
@@ -451,11 +451,8 @@ class RiskTemplate:
             if isinstance(h, SwapHelper):
                 legs.append(h.swap.with_fixed_coupon(implied))
                 leg_rows.append(k)
-            elif isinstance(h, DepositHelper):
-                legs.append(dataclasses.replace(h.deposit, rate=implied, notional=1.0))
-                leg_rows.append(k)
-            elif isinstance(h, FraHelper):
-                legs.append(dataclasses.replace(h.fra, rate=implied, notional=1.0))
+            elif isinstance(h, (DepositHelper, FraHelper)):
+                legs.append(dataclasses.replace(h.product, rate=implied, notional=1.0))
                 leg_rows.append(k)
             elif isinstance(h, FuturesHelper):
                 # One contract loses one point value per bp rise in the adjusted futures rate.

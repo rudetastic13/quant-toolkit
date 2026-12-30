@@ -10,11 +10,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from quant_toolkit.finance.instruments.priceable import compile_instruments
-from quant_toolkit.finance.markets.context import MarketContext
-from quant_toolkit.finance.markets.rate_generator import RateGenerator
-
-from .instruments import (
+from quant_toolkit.finance.calibration.instruments import (
     CalibrationInstrument,
     DepositHelper,
     FraHelper,
@@ -23,9 +19,12 @@ from .instruments import (
     SwapHelper,
     compile_swap_quotes,
 )
+from quant_toolkit.finance.instruments.priceable import compile_instruments
+from quant_toolkit.finance.markets.context import MarketContext
+from quant_toolkit.finance.markets.rate_generator import RateGenerator
 
 if TYPE_CHECKING:
-    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
+    from quant_toolkit.finance.calibration.jacobian import QuoteJacobian
 
 
 class QuoteBatch:
@@ -55,8 +54,7 @@ class QuoteBatch:
             elif type(h) is FuturesHelper:
                 futures.append((row, h))
             elif type(h) in (DepositHelper, FraHelper):
-                product = h.deposit if isinstance(h, DepositHelper) else h.fra
-                money[h.curve, product.day_count_method].append((row, product))
+                money[h.curve, h.product.day_count_method].append((row, h.product))
             else:
                 self.other.append((row, h))
 

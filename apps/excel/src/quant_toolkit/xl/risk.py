@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from quant_toolkit.finance.pricing import calibration as cal
+from quant_toolkit.finance import calibration as cal
 from quant_toolkit.finance.pricing import risk as lib
 from quant_toolkit.finance.pricing.risk.basis import LeastSquaresBasis, SchemeBasis, TentBasis
 

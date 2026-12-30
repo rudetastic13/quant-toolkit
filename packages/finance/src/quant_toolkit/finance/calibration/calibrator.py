@@ -33,10 +33,11 @@ from quant_toolkit.common.math.interpolation import Interpolator, Linear
 from quant_toolkit.finance.conventions import CurveKey
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator, CurveSpace, RateExtrapolator, ZeroCurve, dates_to_x
-from quant_toolkit.finance.pricing.calibration.batch import QuoteBatch
-from quant_toolkit.finance.pricing.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
-from quant_toolkit.finance.pricing.calibration.instruments import CalibrationInstrument, FuturesHelper, QuoteKind
-from quant_toolkit.finance.pricing.calibration.solvers import GlobalSolver, Solver, SolverResult
+from quant_toolkit.finance.calibration.batch import QuoteBatch
+from quant_toolkit.finance.calibration.diagnostics import CalibrationDiagnostics, calibration_diagnostics
+from quant_toolkit.finance.calibration.instruments import CalibrationInstrument, FuturesHelper, QuoteKind
+from quant_toolkit.finance.calibration.jacobian import QuoteJacobian
+from quant_toolkit.finance.calibration.solvers import GlobalSolver, Solver, SolverResult
 from quant_toolkit.finance.pricing.types import Backend
 
 FloatArray = np.ndarray
@@ -76,10 +77,6 @@ class CurveDefinition:
         object.__setattr__(self, "discount_keys", tuple(str(CurveKey.parse(k)) for k in self.discount_keys))
 
     @property
-    def name(self) -> str:
-        return self.key
-
-    @property
     def scheme(self) -> tuple[CurveSpace, Interpolator]:
         if isinstance(self.interpolation, CurveInterpolator):
             return self.interpolation.resolve()
@@ -96,11 +93,6 @@ class CurveDefinition:
     def is_local(self) -> bool:
         """Whether a node only moves its adjacent intervals (bootstrap-safe)."""
         return self.interpolation.is_local
-
-    @property
-    def is_log_linear(self) -> bool:
-        space, interpolator = self.scheme
-        return space is CurveSpace.LogDF and interpolator == Linear()
 
     def zero_curve(self, x: FloatArray, dfs: FloatArray) -> ZeroCurve:
         space, interpolator = self.scheme
@@ -239,8 +231,6 @@ def solve_quotes(
     if not isinstance(solver, GlobalSolver) or batch.other:
         return solver.solve(lambda z: batch.residuals(bind(z)), x0)
 
-    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
-
     prepared = batch.derivatives
     cached: tuple[FloatArray, FloatArray, FloatArray] | None = None
 
@@ -267,9 +257,6 @@ def quote_matrix(
     """Built-in residuals subtract constant quotes, so their Jacobian is also the implied quote Jacobian."""
     if result.residual_jacobian is not None and not batch.other and backend is None:
         return result.residual_jacobian
-
-    from quant_toolkit.finance.pricing.risk.jacobian import QuoteJacobian
-
     return QuoteJacobian(batch, market).evaluate(market, backend, targets=targets)[1]
 
 
@@ -281,9 +268,8 @@ class CalibrationResult:
     atom) for a registered basis key.  ``market`` is the input market with it in place, frozen;
     nothing in the input was mutated.  ``jacobian`` (only with ``calibrate(..., jacobian=True)``)
     is the ``J_ij = ∂impliedᵢ/∂zⱼ`` at the solution over the solved parameters, from the
-    Numba adjoint plus central bumps for callable futures adjustments. This provides the
-    change-of-variables from pillar risk to market-quote risk, ``(∂V/∂z) · J⁻¹`` (see
-    ``quant_toolkit.finance.pricing.risk``).
+    Numba adjoint plus central bumps for callable futures adjustments.  It describes this fit.
+    Quote risk does not need it: a ``RiskTemplate`` takes ``market`` and any set of instruments.
     """
 
     zero_curve: ZeroCurve
@@ -433,7 +419,7 @@ class CurveCalibrator:
         jac = None
         if jacobian:
             if jacobian_backend == Backend.Jax:
-                from quant_toolkit.finance.pricing.engines.jax.calibration import calibration_jacobian
+                from quant_toolkit.finance.calibration.jax_jacobian import calibration_jacobian
 
                 jac = calibration_jacobian(helpers, key, out, out[key])
             else:

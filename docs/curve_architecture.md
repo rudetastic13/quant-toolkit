@@ -124,7 +124,7 @@ registered as `sofr + spread` is bootstrapped:
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import CurveInterpolator
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     CurveCalibrator,
     CurveDefinition,
     GlobalSolver,
@@ -162,7 +162,7 @@ bumped_market = market.bump("USD.SOFR.1D", 1e-4)   # +1bp on every SOFR pillar; 
 
 ### Adapting an external instrument
 
-Implement the [CalibrationInstrument protocol](../packages/finance/src/quant_toolkit/finance/pricing/calibration/instruments.py)
+Implement the [CalibrationInstrument protocol](../packages/finance/src/quant_toolkit/finance/calibration/instruments.py)
 with `quote`, `curve`, `pillar_date`, `implied(market)` and `residual(market)`. Resolve contract
 dates once. Evaluate the quote and residual against each trial market so the solver sees
 every parameter change. A custom helper also needs support in the relevant Jacobian path

@@ -12,7 +12,7 @@ from quant_toolkit.finance.dates import Date, period_fractions
 from quant_toolkit.finance.products import FixedFloatSwap
 from quant_toolkit.finance.markets.context import MarketContext
 from quant_toolkit.finance.markets.curves import YieldCurve
-from quant_toolkit.finance.pricing.calibration.instruments import deposit_helper, fra_helper, swap_helper
+from quant_toolkit.finance.calibration.instruments import deposit_helper, fra_helper, swap_helper
 from quant_toolkit.finance.pricing.pricers.swap import SwapPricer
 
 CURVE = "USD.SOFR.1D"

@@ -18,7 +18,7 @@ from quant_toolkit.finance.instruments.leg import (
     Principal,
 )
 from quant_toolkit.finance.instruments.schedules import build_leg_schedules, build_payment_schedule, observation_offsets
-from quant_toolkit.finance.pricing.calibration import swap_helper
+from quant_toolkit.finance.calibration import swap_helper
 from quant_toolkit.finance.pricing.pricers.legs import LegPricer, leg_spec
 
 pytestmark = pytest.mark.unit

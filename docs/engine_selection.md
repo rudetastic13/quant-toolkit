@@ -288,7 +288,7 @@ and both methods reconcile because they differentiate the same model.
 ### 7.4 Risk on a template
 
 ```python
-from quant_toolkit.finance.pricing.calibration import swap_helper
+from quant_toolkit.finance.calibration import swap_helper
 from quant_toolkit.finance.pricing.risk import RiskEngine, RiskTemplate
 
 template = RiskTemplate(

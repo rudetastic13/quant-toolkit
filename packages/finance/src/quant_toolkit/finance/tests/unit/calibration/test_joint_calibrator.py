@@ -7,7 +7,7 @@ import pytest
 
 from quant_toolkit.finance.dates import Date
 from quant_toolkit.finance.markets.context import MarketContext
-from quant_toolkit.finance.pricing.calibration import (
+from quant_toolkit.finance.calibration import (
     Bootstrapper,
     CurveCalibrator,
     CurveDefinition,

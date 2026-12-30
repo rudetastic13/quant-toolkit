@@ -55,14 +55,14 @@ For quote risk across a book see [RiskTemplate](risk_and_engine_design.md).
 
 ## Calibration
 
-The [helper](../packages/finance/src/quant_toolkit/finance/pricing/calibration/instruments.py)
+The [helper](../packages/finance/src/quant_toolkit/finance/calibration/instruments.py)
 converts the quoted price to a decimal futures rate. Calibration and template risk both
 compare the curve forward plus the helper’s convexity adjustment with that rate.
 Pass the adjustment explicitly when building a helper. The contract used for pricing
 and the helper are independent.
 
 ```python
-from quant_toolkit.finance.pricing.calibration import futures_helper
+from quant_toolkit.finance.calibration import futures_helper
 
 helper = futures_helper(
     price=96.0, contract="SR3", month="Z26", as_of=as_of, convexity=0.0001,

@@ -226,7 +226,7 @@ price`. `fit_bond_spreads(bonds, prices, market) -> np.ndarray` (vectorised Newt
 derivative is `−Σ τ_j · cash_j · DF_j e^{−s τ_j}`). Risk holds `s_i` fixed ("curve + idiosyncratic");
 `∂PV/∂s_i` is reported as the bond's `IDIO01`.
 
-**Calibration helper** — `pricing/calibration/instruments.py`:
+**Calibration helper** — `calibration/instruments.py`:
 
 ```python
 @dataclass
@@ -510,7 +510,7 @@ def risk(program: GraphProgram, market: MarketContext, *, seed: str = "instrumen
 5. **E5 — products as ops.** `black`/`bachelier` with a vol slot (swaption inside the IR),
    `bond_fwd`, `min_basket`, `yield_from_price`; the hand-chained risk code of phases B/F/O is
    deleted. Gate: product regression expects unchanged.
-6. **E6 — `JaxRunner` as the oracle**, `engines/jax/calibration.py` deleted (the JAX calibration
+6. **E6 — `JaxRunner` as the oracle**, `calibration/jax_jacobian.py` deleted (the JAX calibration
    Jacobian is `jax.jacobian` over the runner).
 
 ---

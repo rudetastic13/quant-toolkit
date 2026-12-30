@@ -1,15 +1,9 @@
-"""JAX hook for curve calibration — the exact Jacobian ``J = ∂implied/∂z``.
+"""Validation of the calibration Jacobian ``J = ∂implied/∂z`` against JAX. Needs the ``oracle`` extra.
 
 The calibrator solves ``implied(z) = quote`` for the pillar zero-rates ``z``.  ``J_ij =
 ∂impliedᵢ/∂zⱼ`` is the sensitivity of each calibration instrument's *quoted measure* to each
 pillar. The calibrator supplies analytical derivatives to ``GlobalSolver``. This module
 provides an independent check in one ``jax.jacobian`` pass at the solution.
-
-Why it matters: ``J`` is the change-of-variables between pillar (zero-rate) risk and
-market-quote risk.  By the implicit function theorem on ``implied(z*(q)) = q``, ``dz/dq =
-J⁻¹``, so an instrument's **partial DV01 to the calibration quotes** is ``(∂V/∂z) · J⁻¹`` —
-the standard "zero-rate sensitivity → par-quote sensitivity" transform (Strata's
-``CurveParameterSensitivity → MarketQuoteSensitivity``).  See ``risk.autodiff``.
 
 Each helper contributes its measure as a pure ``jnp`` function of ``z`` (single curve — the
 target curve is used for both projection and discount):
@@ -26,7 +20,7 @@ import jax.numpy as jnp
 
 from quant_toolkit.finance.dates import period_fractions
 from quant_toolkit.finance.markets.curves import YieldCurve
-from quant_toolkit.finance.pricing.calibration.instruments import DepositHelper, FraHelper, SwapHelper
+from quant_toolkit.finance.calibration.instruments import DepositHelper, FraHelper, SwapHelper
 from quant_toolkit.finance.pricing.engines.jax.curves import curve_geometry, make_df
 from quant_toolkit.finance.pricing.engines.jax.program import JaxProgram
 
@@ -37,7 +31,7 @@ def _off(date_np: np.datetime64, origin: np.int64) -> float:
 
 def _money_market_fn(helper, df, origin):
     """Closure z -> simple rate for a deposit/FRA helper (τ is static, only DF moves)."""
-    inst = getattr(helper, "deposit", None) or getattr(helper, "fra", None)
+    inst = helper.product
     eff = np.datetime64(inst.effective.to_numpy(), "D")
     mat = np.datetime64(inst.maturity.to_numpy(), "D")
     tau = float(period_fractions(inst.day_count_method, np.array([eff]), np.array([mat]))[0])
@@ -96,6 +90,3 @@ def calibration_jacobian(helpers, target_name: str, market, curve: YieldCurve) -
     """Exact ``J_ij = ∂impliedᵢ/∂zⱼ`` at the calibrated curve (shape ``(n_helpers, n_pillars)``)."""
     implied_vector, z0 = implied_vector_fn(helpers, target_name, market, curve)
     return np.asarray(jax.jacobian(implied_vector)(z0))
-
-
-__all__ = ["implied_vector_fn", "calibration_jacobian"]

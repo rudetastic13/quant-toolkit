@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from quant_toolkit.finance.pricing.calibration import SolverResult
-from quant_toolkit.finance.pricing.calibration.diagnostics import calibration_diagnostics
+from quant_toolkit.finance.calibration import SolverResult
+from quant_toolkit.finance.calibration.diagnostics import calibration_diagnostics
 
 pytestmark = [pytest.mark.unit, pytest.mark.calibration]
 
